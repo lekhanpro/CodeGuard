@@ -1,6 +1,6 @@
 {
   "name": "codeguard-analyzer",
-  "displayName": "Code Quality Guardian",
+  "displayName": "Smart Code Analyzer",
   "description": "Real-time code quality and security analysis - Grammarly for code",
   "version": "0.1.0",
   "publisher": "LekhanHR",
