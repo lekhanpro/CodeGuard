@@ -6,6 +6,7 @@ vitest.config.ts
 
 # Tests
 **/*.test.ts
+**/*.test.js
 coverage/
 
 # Development
@@ -13,9 +14,31 @@ coverage/
 .gitignore
 node_modules/
 
-# Documentation (keep README.md)
+# Documentation (keep README.md, LICENSE, CHANGELOG.md)
 .kiro/
 
 # Build artifacts
 *.map
 *.tsbuildinfo
+
+# Cache directories
+.cache/
+.cache-test/
+
+# Internal summary files
+*_SUMMARY.md
+SETUP_SUMMARY.md
+E2E_TEST_SUMMARY.md
+UX_POLISH_SUMMARY.md
+OPTIMIZATION_SUMMARY.md
+TEST_OPTIMIZATION_SUMMARY.md
+PRIVACY_IMPLEMENTATION.md
+LANGUAGE_SUPPORT_VERIFICATION.md
+FINAL_VERIFICATION.md
+PERFORMANCE_BENCHMARK_RESULTS.md
+PERFORMANCE_BENCHMARKS.md
+AI_SETUP_EXAMPLE.md
+PUBLISHING_GUIDE.md
+QUICK_PUBLISH.md
+
+# Config files (keep .codeguardrc.json as example)

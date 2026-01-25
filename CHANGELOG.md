@@ -40,4 +40,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Unit, integration, and end-to-end tests
 - Performance benchmarks
 
-[0.1.0]: https://github.com/codeguard/codeguard/releases/tag/v0.1.0
+[0.1.0]: https://github.com/lekhanpro/CodeGuard/releases/tag/v0.1.0

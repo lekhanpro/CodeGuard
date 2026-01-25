@@ -146,7 +146,7 @@ code --install-extension codeguard-0.1.0.vsix
 ### From Source
 
 ```bash
-git clone https://github.com/codeguard/codeguard.git
+git clone https://github.com/lekhanpro/CodeGuard.git
 cd codeguard
 npm install
 npm run compile
@@ -170,6 +170,8 @@ For AI-powered features (optional):
 3. Enable AI: Set `codeguard.ai.enabled` to `true`
 4. Choose provider: Set `codeguard.ai.provider` to `ollama`, `openai`, or `claude`
 5. Configure credentials (if needed)
+
+**Alternative**: Copy `.env.example` to `.env` and configure your API keys there (see [.env.example](.env.example) for all available options).
 
 ## 💡 Usage
 
@@ -698,10 +700,10 @@ Enable verbose logging:
 
 ### Getting Help
 
-- 🐛 [Report a bug](https://github.com/codeguard/codeguard/issues/new?template=bug_report.md)
-- 💡 [Request a feature](https://github.com/codeguard/codeguard/issues/new?template=feature_request.md)
-- 💬 [Ask a question](https://github.com/codeguard/codeguard/discussions)
-- 📖 [Read the docs](https://github.com/codeguard/codeguard/wiki)
+- 🐛 [Report a bug](https://github.com/lekhanpro/CodeGuard/issues/new?template=bug_report.md)
+- 💡 [Request a feature](https://github.com/lekhanpro/CodeGuard/issues/new?template=feature_request.md)
+- 💬 [Ask a question](https://github.com/lekhanpro/CodeGuard/discussions)
+- 📖 [Read the docs](https://github.com/lekhanpro/CodeGuard/wiki)
 
 ## 📚 Examples
 
@@ -831,10 +833,10 @@ function createOrderRecord(orderData, payment, shipping) { /* ... */ }
 - **[Architecture Guide](docs/ARCHITECTURE.md)** - System design and architecture (coming soon)
 
 ### Additional Resources
-- 📖 [User Guide](https://github.com/codeguard/codeguard/wiki/User-Guide)
-- 🔧 [Configuration Examples](https://github.com/codeguard/codeguard/wiki/Configuration-Examples)
-- 🤖 [AI Setup Guide](https://github.com/codeguard/codeguard/wiki/AI-Setup)
-- 🔒 [Security Best Practices](https://github.com/codeguard/codeguard/wiki/Security)
+- 📖 [User Guide](https://github.com/lekhanpro/CodeGuard/wiki/User-Guide)
+- 🔧 [Configuration Examples](https://github.com/lekhanpro/CodeGuard/wiki/Configuration-Examples)
+- 🤖 [AI Setup Guide](https://github.com/lekhanpro/CodeGuard/wiki/AI-Setup)
+- 🔒 [Security Best Practices](https://github.com/lekhanpro/CodeGuard/wiki/Security)
 - 📝 [Changelog](CHANGELOG.md)
 
 ## 🤝 Contributing
@@ -895,21 +897,14 @@ Special thanks to:
 ## 📞 Support
 
 ### Documentation
-- 📖 [User Guide](https://github.com/codeguard/codeguard/wiki/User-Guide)
-- 🔧 [Configuration Reference](https://github.com/codeguard/codeguard/wiki/Configuration)
-- 🤖 [AI Setup Guide](https://github.com/codeguard/codeguard/wiki/AI-Setup)
-- 🔒 [Security Best Practices](https://github.com/codeguard/codeguard/wiki/Security)
+- 📖 [User Guide](https://github.com/lekhanpro/CodeGuard/wiki/User-Guide)
+- 🔧 [Configuration Reference](https://github.com/lekhanpro/CodeGuard/wiki/Configuration)
+- 🤖 [AI Setup Guide](https://github.com/lekhanpro/CodeGuard/wiki/AI-Setup)
+- 🔒 [Security Best Practices](https://github.com/lekhanpro/CodeGuard/wiki/Security)
 
 ### Community
-- 💬 [Discussions](https://github.com/codeguard/codeguard/discussions)
-- 🐛 [Issue Tracker](https://github.com/codeguard/codeguard/issues)
-- 📧 [Email Support](mailto:support@codeguard.dev)
-- 🐦 [Twitter](https://twitter.com/codeguard)
-
-### Professional Support
-For enterprise support, custom integrations, or consulting:
-- 📧 enterprise@codeguard.dev
-- 🌐 https://codeguard.dev/enterprise
+- 💬 [Discussions](https://github.com/lekhanpro/CodeGuard/discussions)
+- 🐛 [Issue Tracker](https://github.com/lekhanpro/CodeGuard/issues)
 
 ---
 

@@ -804,4 +804,4 @@ Configure severity levels for specific rules:
 
 ---
 
-**Need help?** See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) or open an issue on [GitHub](https://github.com/codeguard/codeguard/issues).
+**Need help?** See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) or open an issue on [GitHub](https://github.com/lekhanpro/CodeGuard/issues).

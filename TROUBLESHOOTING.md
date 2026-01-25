@@ -701,9 +701,9 @@ Collect this information:
    - Real-time chat
    - Community support
 
-5. **Email Support**:
-   - support@codeguard.dev
-   - For sensitive issues
+5. **GitHub Support**:
+   - https://github.com/lekhanpro/CodeGuard/issues
+   - For all support requests
 
 ### Reporting Bugs
 
@@ -765,4 +765,4 @@ If CodeGuard is completely broken:
 
 ---
 
-**Still having issues?** Open an issue on [GitHub](https://github.com/codeguard/codeguard/issues) with the information above.
+**Still having issues?** Open an issue on [GitHub](https://github.com/lekhanpro/CodeGuard/issues) with the information above.

@@ -29,7 +29,7 @@ We are committed to providing a welcoming and inclusive environment for all cont
 
 ### Reporting Issues
 
-If you experience or witness unacceptable behavior, please report it to conduct@codeguard.dev.
+If you experience or witness unacceptable behavior, please report it via [GitHub Issues](https://github.com/lekhanpro/CodeGuard/issues).
 
 ## Getting Started
 
@@ -53,7 +53,7 @@ Before you begin, ensure you have:
    ```
 3. **Add upstream remote**:
    ```bash
-   git remote add upstream https://github.com/codeguard/codeguard.git
+   git remote add upstream https://github.com/lekhanpro/CodeGuard.git
    ```
 4. **Install dependencies**:
    ```bash
@@ -829,7 +829,7 @@ if (this._isSQLSink(node) && this._isTainted(node, taintedVars)) {
    ```
 
 2. **Create PR on GitHub**:
-   - Go to https://github.com/codeguard/codeguard
+   - Go to https://github.com/lekhanpro/CodeGuard
    - Click "New Pull Request"
    - Select your branch
    - Fill out the PR template
@@ -1626,16 +1626,15 @@ const query = db.prepare("SELECT * FROM users WHERE id = ?").bind(userId);
 
 ### Getting Help
 
-- **Questions**: Open a [Discussion](https://github.com/codeguard/codeguard/discussions)
-- **Bugs**: Open an [Issue](https://github.com/codeguard/codeguard/issues)
-- **Features**: Open a [Feature Request](https://github.com/codeguard/codeguard/issues/new?template=feature_request.md)
-- **Security**: Email security@codeguard.dev
+- **Questions**: Open a [Discussion](https://github.com/lekhanpro/CodeGuard/discussions)
+- **Bugs**: Open an [Issue](https://github.com/lekhanpro/CodeGuard/issues)
+- **Features**: Open a [Feature Request](https://github.com/lekhanpro/CodeGuard/issues/new?template=feature_request.md)
+- **Security**: Report via [GitHub Security](https://github.com/lekhanpro/CodeGuard/security)
 
 ### Community
 
-- **Discord**: https://discord.gg/codeguard
-- **Twitter**: https://twitter.com/codeguard
-- **Blog**: https://blog.codeguard.dev
+- **GitHub**: https://github.com/lekhanpro/CodeGuard
+- **Discussions**: https://github.com/lekhanpro/CodeGuard/discussions
 
 ## License
 

@@ -299,7 +299,7 @@ export class SecretScanner extends BaseAnalyzer {
         pattern: /(?:github|gh)[_-]?(?:token|pat|access)[_-]?[=:]\s*['"]([A-Za-z0-9_]{40,})['"]]/gi,
         minEntropy: 4.0,
         severity: vscode.DiagnosticSeverity.Error,
-        examples: ['github_token="ghp_1234567890abcdefghijklmnopqrstuvwxyz"'],
+        examples: ['github_token="ghp-[REDACTED]"'],
         description: 'GitHub token detected'
       },
       {

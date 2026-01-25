@@ -2368,8 +2368,8 @@ We welcome contributions! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for:
 - 📖 [User Documentation](README.md)
 - 🔧 [Configuration Reference](CONFIGURATION.md)
 - 🐛 [Troubleshooting Guide](TROUBLESHOOTING.md)
-- 💬 [GitHub Discussions](https://github.com/codeguard/codeguard/discussions)
-- 🐛 [Issue Tracker](https://github.com/codeguard/codeguard/issues)
+- 💬 [GitHub Discussions](https://github.com/lekhanpro/CodeGuard/discussions)
+- 🐛 [Issue Tracker](https://github.com/lekhanpro/CodeGuard/issues)
 
 ### Reporting Issues
 
