@@ -3,7 +3,7 @@
   "displayName": "CodeGuard",
   "description": "Real-time code quality and security analysis - Grammarly for code",
   "version": "0.1.0",
-  "publisher": "lekhanpro",
+  "publisher": "LekhanHR",
   "engines": {
     "vscode": "^1.85.0"
   },
