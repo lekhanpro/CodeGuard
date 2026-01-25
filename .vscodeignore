@@ -1,0 +1,21 @@
+# Source files
+src/**
+tsconfig.json
+vitest.config.ts
+.eslintrc.json
+
+# Tests
+**/*.test.ts
+coverage/
+
+# Development
+.vscode/
+.gitignore
+node_modules/
+
+# Documentation (keep README.md)
+.kiro/
+
+# Build artifacts
+*.map
+*.tsbuildinfo

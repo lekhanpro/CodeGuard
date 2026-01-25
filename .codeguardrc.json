@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json.schemastore.org/codeguardrc.json",
+  "enabled": true,
+  "debounceMs": 500,
+  "maxAnalysisTimeMs": 5000,
+  "analyzers": {
+    "security": {
+      "enabled": true,
+      "severity": {
+        "sql-injection": "error",
+        "xss": "error",
+        "command-injection": "error",
+        "path-traversal": "error",
+        "unsafe-deserialization": "warning"
+      }
+    },
+    "performance": {
+      "enabled": true,
+      "severity": {
+        "nested-loops": "warning",
+        "blocking-operation": "warning",
+        "memory-leak": "error",
+        "inefficient-string": "info"
+      }
+    },
+    "secrets": {
+      "enabled": true,
+      "severity": {
+        "aws-access-key": "error",
+        "generic-api-key": "warning",
+        "password-assignment": "error",
+        "jwt-token": "warning",
+        "private-key": "error"
+      }
+    },
+    "codeSmells": {
+      "enabled": true,
+      "severity": {
+        "long-function": "info",
+        "high-complexity": "warning",
+        "duplicate-code": "info",
+        "too-many-params": "info",
+        "deep-nesting": "warning"
+      }
+    }
+  },
+  "ai": {
+    "enabled": false,
+    "provider": "none",
+    "maxTokens": 1000
+  },
+  "cache": {
+    "enabled": true,
+    "maxMemoryMB": 50,
+    "maxDiskMB": 500,
+    "ttlSeconds": 3600
+  },
+  "privacy": {
+    "disableNetworkFeatures": false,
+    "disableTelemetry": true
+  }
+}
