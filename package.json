@@ -1,5 +1,5 @@
 {
-  "name": "codeguard",
+  "name": "codeguard-analyzer",
   "displayName": "CodeGuard",
   "description": "Real-time code quality and security analysis - Grammarly for code",
   "version": "0.1.0",
