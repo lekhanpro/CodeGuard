@@ -1,10 +1,35 @@
-# CodeGuard
+# Smart Code Analyzer
 
 > Real-time code quality and security analysis - Grammarly for code
 
-CodeGuard is a VSCode extension that provides instant feedback on code quality, security vulnerabilities, performance issues, and code smells as you type. It acts as your personal code reviewer, catching issues before they reach production.
+**🎉 Now Available on VSCode Marketplace!**
 
-## ✨ Why CodeGuard?
+[![VSCode Marketplace](https://img.shields.io/badge/VSCode-Marketplace-blue?logo=visual-studio-code)](https://marketplace.visualstudio.com/items?itemName=LekhanHR.codeguard-analyzer)
+[![Version](https://img.shields.io/badge/version-0.1.1-green)](https://marketplace.visualstudio.com/items?itemName=LekhanHR.codeguard-analyzer)
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+Smart Code Analyzer (CodeGuard) is a VSCode extension that provides instant feedback on code quality, security vulnerabilities, performance issues, and code smells as you type. It acts as your personal code reviewer, catching issues before they reach production.
+
+## 🚀 Quick Start
+
+### Install from VSCode Marketplace
+
+1. Open VSCode
+2. Go to Extensions (`Ctrl+Shift+X`)
+3. Search for **"Smart Code Analyzer"**
+4. Click **Install**
+
+Or install directly: [VSCode Marketplace](https://marketplace.visualstudio.com/items?itemName=LekhanHR.codeguard-analyzer)
+
+### Start Using
+
+1. Open any `.js`, `.ts`, `.py`, or `.java` file
+2. Start coding - the extension analyzes automatically
+3. Check the status bar (bottom right) for issue counts
+4. Hover over underlined code for explanations
+5. Use `Ctrl+Shift+G` to manually analyze
+
+## ✨ Why Smart Code Analyzer?
 
 - **⚡ Lightning Fast**: Analysis completes in <100ms for most files
 - **🔒 Privacy First**: All analysis runs locally by default - your code never leaves your machine
@@ -132,18 +157,22 @@ const query = db.prepare("SELECT * FROM users WHERE id = ?").bind(userId);
 
 ### From VSCode Marketplace (Recommended)
 
-1. Open VSCode
-2. Go to Extensions (Ctrl+Shift+X / Cmd+Shift+X)
-3. Search for "CodeGuard"
-4. Click Install
+**🎉 Now Live!**
 
-### From VSIX File
+1. Open VSCode
+2. Go to Extensions (`Ctrl+Shift+X` / `Cmd+Shift+X`)
+3. Search for **"Smart Code Analyzer"**
+4. Click **Install**
+
+Or visit: [VSCode Marketplace](https://marketplace.visualstudio.com/items?itemName=LekhanHR.codeguard-analyzer)
+
+### Alternative: Command Line
 
 ```bash
-code --install-extension codeguard-0.1.0.vsix
+code --install-extension LekhanHR.codeguard-analyzer
 ```
 
-### From Source
+### From Source (For Development)
 
 ```bash
 git clone https://github.com/lekhanpro/CodeGuard.git
@@ -897,17 +926,25 @@ Special thanks to:
 ## 📞 Support
 
 ### Documentation
-- 📖 [User Guide](https://github.com/lekhanpro/CodeGuard/wiki/User-Guide)
-- 🔧 [Configuration Reference](https://github.com/lekhanpro/CodeGuard/wiki/Configuration)
-- 🤖 [AI Setup Guide](https://github.com/lekhanpro/CodeGuard/wiki/AI-Setup)
-- 🔒 [Security Best Practices](https://github.com/lekhanpro/CodeGuard/wiki/Security)
+- 📖 [Configuration Guide](CONFIGURATION.md)
+- �️ [Troubleshooting](TROUBLESHOOTING.md)
+- 👨‍💻 [Developer Guide](DEVELOPER.md)
+- 🤝 [Contributing](CONTRIBUTING.md)
 
-### Community
-- 💬 [Discussions](https://github.com/lekhanpro/CodeGuard/discussions)
-- 🐛 [Issue Tracker](https://github.com/lekhanpro/CodeGuard/issues)
+### Get Help
+- � [GitHub Discussions](https://github.com/lekhanpro/CodeGuard/discussions)
+- � [Report Issues](https://github.com/lekhanpro/CodeGuard/issues)
+- ⭐ [Rate on Marketplace](https://marketplace.visualstudio.com/items?itemName=LekhanHR.codeguard-analyzer&ssr=false#review-details)
+
+### Links
+- 🏪 [VSCode Marketplace](https://marketplace.visualstudio.com/items?itemName=LekhanHR.codeguard-analyzer)
+- 📦 [GitHub Repository](https://github.com/lekhanpro/CodeGuard)
+- 📝 [Changelog](CHANGELOG.md)
 
 ---
 
 **Made with ❤️ for developers who care about code quality**
 
-*CodeGuard - Catch issues before they reach production*
+*Smart Code Analyzer - Catch issues before they reach production*
+
+**🎉 Now available on VSCode Marketplace!**

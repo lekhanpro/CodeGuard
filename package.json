@@ -2,8 +2,9 @@
   "name": "codeguard-analyzer",
   "displayName": "Smart Code Analyzer",
   "description": "Real-time code quality and security analysis - Grammarly for code",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "LekhanHR",
+  "icon": "icon.png",
   "engines": {
     "vscode": "^1.85.0"
   },
