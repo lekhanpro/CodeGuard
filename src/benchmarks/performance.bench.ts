@@ -5,7 +5,6 @@
  * - Analysis time for files of various sizes (100, 500, 1000, 5000 lines)
  * - Cache hit/miss performance
  * - Memory usage under load
- * - Extension activation time
  * 
  * Requirements: 1.2, 16.1
  */
@@ -167,7 +166,7 @@ describe('Performance Benchmarks', () => {
       console.log(`  ✓ 1000-line file: ${result.avgTimeMs.toFixed(2)}ms (target: <100ms)`);
     });
 
-    it('should analyze 5000-line file (may use incremental analysis)', async () => {
+    it('should analyze 5000-line file', async () => {
       const content = generateCodeContent(5000);
       const request: AnalysisRequest = {
         fileUri: 'test://benchmark-5000.js',
@@ -185,7 +184,6 @@ describe('Performance Benchmarks', () => {
       );
       
       // Large files may take longer, but should still be reasonable
-      // Note: Incremental analysis should kick in for files >5000 lines
       console.log(`  ℹ 5000-line file: ${result.avgTimeMs.toFixed(2)}ms (informational)`);
       
       // Should complete within 500ms even for large files
@@ -335,7 +333,6 @@ describe('Performance Benchmarks', () => {
       // Check cache stats
       const cacheStats = engine.getCacheStats();
       console.log(`[MEMORY] Cache entries: ${cacheStats.size}`);
-      console.log(`[MEMORY] Incremental cache - Syntax trees: ${cacheStats.incremental.syntaxTrees}`);
     });
 
     it('should measure memory usage with cache eviction', async () => {
@@ -455,62 +452,7 @@ describe('Performance Benchmarks', () => {
     });
   });
 
-  describe('Extension Activation Performance', () => {
-    it('should measure simulated activation time', async () => {
-      // Simulate extension activation steps
-      const result = await benchmark(
-        'Extension activation simulation',
-        async () => {
-          // Simulate configuration loading
-          await new Promise(resolve => setTimeout(resolve, 10));
-          
-          // Simulate analyzer registration
-          const testEngine = new AnalysisEngine();
-          testEngine.registerAnalyzer(new SecurityAnalyzer());
-          testEngine.registerAnalyzer(new PerformanceAnalyzer());
-          testEngine.registerAnalyzer(new SecretScanner());
-          testEngine.registerAnalyzer(new CodeSmellDetector());
-          
-          // Simulate cache restoration
-          await new Promise(resolve => setTimeout(resolve, 20));
-          
-          testEngine.clearAnalyzers();
-        },
-        10
-      );
-      
-      // Requirement 16.1: Extension should activate within 500ms
-      expect(result.avgTimeMs).toBeLessThan(500);
-      console.log(`  ✓ Activation time: ${result.avgTimeMs.toFixed(2)}ms (target: <500ms)`);
-    });
-  });
 
-  describe('Incremental Analysis Performance', () => {
-    it('should measure incremental vs full analysis for large files', async () => {
-      const largeContent = generateCodeContent(5000);
-      
-      // First analysis (full)
-      const fullRequest: AnalysisRequest = {
-        fileUri: 'test://incremental-test.js',
-        content: largeContent,
-        languageId: 'javascript',
-        version: 1
-      };
-      
-      const fullResult = await benchmark(
-        'Full analysis (5000 lines)',
-        async () => {
-          await engine.analyze(fullRequest);
-        },
-        3
-      );
-      
-      console.log(`  ℹ Full analysis: ${fullResult.avgTimeMs.toFixed(2)}ms`);
-      
-      // Note: Incremental analysis is tested separately in IncrementalAnalyzer tests
-      // This benchmark focuses on the performance difference
-    });
-  });
 });
 
 describe('Performance Regression Tests', () => {

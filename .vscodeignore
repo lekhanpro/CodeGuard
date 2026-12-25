@@ -1,44 +1,13 @@
-# Source files
-src/**
-tsconfig.json
-vitest.config.ts
-.eslintrc.json
-
-# Tests
-**/*.test.ts
-**/*.test.js
-coverage/
-
-# Development
-.vscode/
-.gitignore
-node_modules/
-
-# Documentation (keep README.md, LICENSE, CHANGELOG.md)
-.kiro/
-
-# Build artifacts
-*.map
-*.tsbuildinfo
-
-# Cache directories
-.cache/
-.cache-test/
-
-# Internal summary files
-*_SUMMARY.md
-SETUP_SUMMARY.md
-E2E_TEST_SUMMARY.md
-UX_POLISH_SUMMARY.md
-OPTIMIZATION_SUMMARY.md
-TEST_OPTIMIZATION_SUMMARY.md
-PRIVACY_IMPLEMENTATION.md
-LANGUAGE_SUPPORT_VERIFICATION.md
-FINAL_VERIFICATION.md
-PERFORMANCE_BENCHMARK_RESULTS.md
-PERFORMANCE_BENCHMARKS.md
-AI_SETUP_EXAMPLE.md
-PUBLISHING_GUIDE.md
-QUICK_PUBLISH.md
-
-# Config files (keep .codeguardrc.json as example)
+# Ship only what the extension needs at run time. Production dependencies in
+# node_modules (lru-cache) must stay in the package: the compiled code requires them.
+**
+!package.json
+!README.md
+!CHANGELOG.md
+!LICENSE
+!icon.png
+!dist/**/*.js
+!node_modules/lru-cache/package.json
+!node_modules/lru-cache/LICENSE*
+!node_modules/lru-cache/dist/commonjs/package.json
+!node_modules/lru-cache/dist/commonjs/index.js
