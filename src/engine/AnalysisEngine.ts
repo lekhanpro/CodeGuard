@@ -7,12 +7,15 @@
  * Requirements: 1.2, 9.1, 9.2, 9.3, 13.3
  */
 
-import * as vscode from 'vscode';
 import * as crypto from 'crypto';
-import { AnalysisRequest, AnalysisResult, AnalysisContext, IncrementalAnalysisRequest } from '../types';
+import { AnalysisRequest, AnalysisResult, AnalysisContext } from '../types';
+import { Diagnostic } from '../types/diagnostics';
+import { CacheSettings } from './protocol';
 import { Analyzer } from '../analyzers/Analyzer';
-import { IncrementalAnalyzer } from './IncrementalAnalyzer';
 import { TwoLevelCache } from '../cache/CacheManager';
+
+/** Part of every cache key. Bump it when a rule changes, so old results are not reused. */
+const RULES_VERSION = 'v2';
 
 /**
  * Analysis Engine that coordinates analyzer execution
@@ -28,7 +31,9 @@ export class AnalysisEngine {
   private analyzers: Analyzer[] = [];
   private cache: TwoLevelCache;
   private readonly timeoutMs: number;
-  private incrementalAnalyzer: IncrementalAnalyzer;
+  private readonly cacheEnabled: boolean;
+  /** Cache key of the newest result per file, so that older ones can be dropped. */
+  private latestKeys: Map<string, string> = new Map();
   
   // Performance optimization: Cache content hashes to avoid recomputation
   private hashCache: Map<string, string> = new Map();
@@ -38,16 +43,17 @@ export class AnalysisEngine {
    * Create a new AnalysisEngine
    * 
    * @param timeoutMs - Maximum time in milliseconds for each analyzer (default: 5000ms)
-   * @param storagePath - Optional path for disk cache storage
+   * @param storagePath - Folder for the disk cache; memory only when omitted
+   * @param cache - Cache limits from the user's settings
    */
-  constructor(timeoutMs: number = 5000, storagePath?: string) {
+  constructor(timeoutMs: number = 5000, storagePath?: string, cache?: CacheSettings) {
     this.timeoutMs = timeoutMs;
-    this.incrementalAnalyzer = new IncrementalAnalyzer();
+    this.cacheEnabled = cache?.enabled ?? true;
     this.cache = new TwoLevelCache({
-      maxMemorySize: 50 * 1024 * 1024, // 50MB
-      maxDiskSize: 500 * 1024 * 1024,  // 500MB
-      ttl: 3600, // 1 hour
-      storagePath
+      maxMemorySize: (cache?.maxMemoryMB ?? 50) * 1024 * 1024,
+      maxDiskSize: (cache?.maxDiskMB ?? 500) * 1024 * 1024,
+      ttl: cache?.ttlSeconds ?? 3600,
+      storagePath: this.cacheEnabled ? storagePath : undefined
     });
   }
 
@@ -115,7 +121,8 @@ export class AnalysisEngine {
    */
   private getCacheKey(request: AnalysisRequest): string {
     const contentHash = this.computeContentHash(request.content);
-    return `${request.fileUri}:${request.languageId}:${contentHash}`;
+    const enabled = request.analyzers ? [...request.analyzers].sort().join(',') : 'all';
+    return `${RULES_VERSION}:${request.fileUri}:${request.languageId}:${enabled}:${contentHash}`;
   }
 
   /**
@@ -125,8 +132,10 @@ export class AnalysisEngine {
    * @returns Cached result or null if not found
    */
   private async getCachedResult(request: AnalysisRequest): Promise<AnalysisResult | null> {
-    const key = this.getCacheKey(request);
-    return await this.cache.get(key);
+    if (!this.cacheEnabled) {
+      return null;
+    }
+    return await this.cache.get(this.getCacheKey(request));
   }
 
   /**
@@ -136,8 +145,16 @@ export class AnalysisEngine {
    * @param result - The analysis result to cache
    */
   private async setCachedResult(request: AnalysisRequest, result: AnalysisResult): Promise<void> {
+    if (!this.cacheEnabled) {
+      return;
+    }
     const key = this.getCacheKey(request);
+    const previous = this.latestKeys.get(request.fileUri);
+    this.latestKeys.set(request.fileUri, key);
     await this.cache.set(key, result);
+    if (previous && previous !== key) {
+      await this.cache.invalidate(previous);
+    }
   }
 
   /**
@@ -146,14 +163,11 @@ export class AnalysisEngine {
    * @param fileUri - The file URI to invalidate
    */
   async invalidateCache(fileUri: string): Promise<void> {
-    // Remove all cache entries for this file URI
-    // Note: TwoLevelCache doesn't support prefix-based invalidation,
-    // so we need to track keys or implement a more sophisticated approach
-    // For now, we'll just clear the entire cache for this file
-    // TODO: Implement prefix-based cache invalidation in TwoLevelCache
-    
-    // Also invalidate incremental analyzer cache
-    this.incrementalAnalyzer.invalidateCache(fileUri);
+    const key = this.latestKeys.get(fileUri);
+    if (key) {
+      this.latestKeys.delete(fileUri);
+      await this.cache.invalidate(key);
+    }
   }
 
   /**
@@ -162,7 +176,7 @@ export class AnalysisEngine {
   async clearCache(): Promise<void> {
     await this.cache.clear();
     this.hashCache.clear();
-    this.incrementalAnalyzer.clearCache();
+    this.latestKeys.clear();
   }
 
   /**
@@ -194,11 +208,12 @@ export class AnalysisEngine {
   private async executeAnalyzerWithTimeout(
     analyzer: Analyzer,
     context: AnalysisContext
-  ): Promise<{ diagnostics: vscode.Diagnostic[]; error?: Error }> {
+  ): Promise<{ diagnostics: Diagnostic[]; error?: Error }> {
+    let timer: NodeJS.Timeout | undefined;
     try {
       // Create timeout promise
       const timeoutPromise = new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error(`Analyzer timeout: ${analyzer.name}`)), this.timeoutMs);
+        timer = setTimeout(() => reject(new Error(`Analyzer timeout: ${analyzer.name}`)), this.timeoutMs);
       });
 
       // Race between analyzer execution and timeout
@@ -215,6 +230,8 @@ export class AnalysisEngine {
         diagnostics: [], 
         error: error instanceof Error ? error : new Error(String(error))
       };
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -251,8 +268,9 @@ export class AnalysisEngine {
 
     // Filter analyzers that support this language (performance optimization)
     const applicableAnalyzers = this.analyzers.filter(analyzer =>
-      analyzer.supportedLanguages.includes(request.languageId) ||
-      analyzer.supportedLanguages.includes('*')
+      (analyzer.supportedLanguages.includes(request.languageId) ||
+        analyzer.supportedLanguages.includes('*')) &&
+      (!request.analyzers || request.analyzers.includes(analyzer.name))
     );
     
     // Early exit if no applicable analyzers
@@ -285,7 +303,7 @@ export class AnalysisEngine {
     const results = await Promise.all(analyzerPromises);
 
     // Aggregate diagnostics from all analyzers
-    const allDiagnostics: vscode.Diagnostic[] = [];
+    const allDiagnostics: Diagnostic[] = [];
     const analyzersRun: string[] = [];
 
     for (let i = 0; i < applicableAnalyzers.length; i++) {
@@ -320,50 +338,8 @@ export class AnalysisEngine {
     return analysisResult;
   }
 
-  /**
-   * Analyze code using incremental analysis for large files
-   * 
-   * This method uses incremental analysis for files exceeding the large file threshold,
-   * analyzing only changed regions plus context instead of the entire file.
-   * 
-   * @param request - The incremental analysis request
-   * @returns Analysis result with diagnostics and metadata
-   */
-  async analyzeIncremental(request: IncrementalAnalysisRequest): Promise<AnalysisResult> {
-    // Check if incremental analysis should be used
-    if (!this.incrementalAnalyzer.shouldUseIncrementalAnalysis(request.content)) {
-      // File is not large enough, use regular analysis
-      return this.analyze(request);
-    }
-
-    // Use incremental analyzer with fallback to full analysis
-    return this.incrementalAnalyzer.analyzeIncremental(
-      request,
-      this.analyzers,
-      (fallbackRequest: AnalysisRequest) => this.analyze(fallbackRequest)
-    );
-  }
-
-  /**
-   * Get cache statistics
-   * 
-   * @returns Object with cache size information
-   */
-  getCacheStats(): { size: number; incremental: { syntaxTrees: number; dependencies: number } } {
-    const cacheStats = this.cache.getStats();
-    return {
-      size: cacheStats.size,
-      incremental: this.incrementalAnalyzer.getCacheStats()
-    };
-  }
-
-  /**
-   * Get the incremental analyzer instance
-   * 
-   * @returns The incremental analyzer
-   */
-  getIncrementalAnalyzer(): IncrementalAnalyzer {
-    return this.incrementalAnalyzer;
+  /** Number of results currently cached in memory. */
+  getCacheStats(): { size: number } {
+    return { size: this.cache.getStats().size };
   }
 }
-

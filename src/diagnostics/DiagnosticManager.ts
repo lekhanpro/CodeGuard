@@ -28,7 +28,8 @@ export class DiagnosticManager {
    * Creates a new DiagnosticManager
    * Initializes the VSCode diagnostic collection
    */
-  constructor() {
+  /** @param onChange - Called after the shown diagnostics change */
+  constructor(private readonly onChange: () => void = () => {}) {
     this.collection = vscode.languages.createDiagnosticCollection('codeguard');
   }
 
@@ -67,6 +68,7 @@ export class DiagnosticManager {
         // Actually update the diagnostic collection
         this.collection.set(uri, pending);
         this.pendingUpdates.delete(uriString);
+        this.onChange();
       }
       this.updateTimers.delete(uriString);
     }, 10); // 10ms delay to batch rapid updates while meeting 50ms requirement
@@ -99,6 +101,7 @@ export class DiagnosticManager {
 
     // Remove diagnostics from collection
     this.collection.delete(uri);
+    this.onChange();
   }
 
   /**
@@ -167,6 +170,7 @@ export class DiagnosticManager {
 
     // Clear the collection
     this.collection.clear();
+    this.onChange();
   }
 
   /**

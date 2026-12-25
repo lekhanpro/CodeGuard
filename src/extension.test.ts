@@ -1,389 +1,201 @@
 /**
- * Basic tests for extension activation
- * 
- * These tests verify that the extension can be activated and deactivated properly.
+ * Runs the whole extension against the mocked VS Code API and the real,
+ * compiled worker thread.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import * as vscode from 'vscode';
-import fc from 'fast-check';
+import { activate, deactivate } from './extension';
+import manifest from '../package.json';
 
-// Mock VSCode API
-vi.mock('vscode', () => {
-  const mockDiagnosticCollection = {
-    set: vi.fn(),
-    delete: vi.fn(),
-    clear: vi.fn(),
-    forEach: vi.fn(),
-    get: vi.fn(() => []),
-    has: vi.fn(),
-    dispose: vi.fn(),
+// The parts of the mock that the real module does not have.
+const { testing } = vscode as unknown as typeof import('./__mocks__/vscode');
+
+let folder: string;
+let subscriptions: vscode.Disposable[];
+const context = (): vscode.ExtensionContext => ({
+  subscriptions,
+  globalStorageUri: vscode.Uri.file(path.join(folder, 'storage'))
+}) as unknown as vscode.ExtensionContext;
+
+function open(name: string, languageId: string, text: string, scheme = 'file'): any {
+  const file = path.join(folder, name);
+  const document = {
+    uri: Object.assign(vscode.Uri.file(file), { scheme }),
+    fileName: file,
+    languageId,
+    version: 1,
+    isClosed: false,
+    text,
+    getText: () => document.text
   };
+  vscode.workspace.textDocuments.push(document as never);
+  testing.emitters.open.fire(document);
+  return document;
+}
 
-  const mockConfiguration = {
-    get: vi.fn((key: string, defaultValue?: unknown) => {
-      // Return default values for configuration
-      const defaults: Record<string, unknown> = {
-        'enabled': true,
-        'debounceMs': 500,
-        'maxAnalysisTimeMs': 5000,
-        'analyzers.security.enabled': true,
-        'analyzers.performance.enabled': true,
-        'analyzers.secrets.enabled': true,
-        'analyzers.codeSmells.enabled': true,
-        'ai.enabled': false,
-        'ai.provider': 'none',
-        'ai.maxTokens': 1000,
-        'cache.enabled': true,
-        'cache.maxMemoryMB': 50,
-        'cache.maxDiskMB': 500,
-        'cache.ttlSeconds': 3600,
-        'privacy.disableNetworkFeatures': false,
-        'privacy.disableTelemetry': true,
-      };
-      return defaults[key] ?? defaultValue;
-    }),
-    update: vi.fn(),
-    has: vi.fn(),
-    inspect: vi.fn(),
-  };
+function type(document: any, text: string): void {
+  document.text = text;
+  document.version++;
+  testing.emitters.change.fire({ document, contentChanges: [{}] });
+}
 
-  return {
-    window: {
-      showErrorMessage: vi.fn(),
-      showInformationMessage: vi.fn(),
-      activeTextEditor: undefined,
-    },
-    workspace: {
-      getConfiguration: vi.fn(() => mockConfiguration),
-      onDidChangeConfiguration: vi.fn(() => ({ dispose: vi.fn() })),
-      onDidChangeTextDocument: vi.fn(() => ({ dispose: vi.fn() })),
-      onDidOpenTextDocument: vi.fn(() => ({ dispose: vi.fn() })),
-      onDidCloseTextDocument: vi.fn(() => ({ dispose: vi.fn() })),
-      textDocuments: [],
-    },
-    languages: {
-      createDiagnosticCollection: vi.fn(() => mockDiagnosticCollection),
-    },
-    commands: {
-      registerCommand: vi.fn(() => ({ dispose: vi.fn() })),
-      executeCommand: vi.fn(),
-    },
-    Uri: {
-      file: vi.fn((path: string) => ({ fsPath: path, toString: () => path })),
-      parse: vi.fn((path: string) => ({ fsPath: path, toString: () => path })),
-    },
-    Range: vi.fn(),
-    Position: vi.fn(),
-    Diagnostic: vi.fn(),
-    DiagnosticSeverity: {
-      Error: 0,
-      Warning: 1,
-      Information: 2,
-      Hint: 3,
-    },
-    ConfigurationTarget: {
-      Global: 1,
-      Workspace: 2,
-      WorkspaceFolder: 3,
-    },
-  };
-});
+const codes = (document: any): unknown[] | undefined =>
+  testing.diagnostics.get(document.uri.toString())?.map(diagnostic => diagnostic.code);
 
-describe('Extension', () => {
+const run = (command: string, ...args: unknown[]): Promise<unknown> => testing.commands.get(command)!(...args);
+
+describe('extension', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    testing.reset();
+    subscriptions = [];
+    testing.settings = { debounceMs: 20 };
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'codeguard-extension-'));
+    (vscode.workspace as any).workspaceFolders = [{ uri: vscode.Uri.file(folder) }];
   });
 
-  it('should export activate function', async () => {
-    const { activate } = await import('./extension');
-    expect(activate).toBeDefined();
-    expect(typeof activate).toBe('function');
+  afterEach(async () => {
+    // As VS Code does when it unloads an extension.
+    await deactivate();
+    subscriptions.forEach(subscription => subscription.dispose());
+    vi.unstubAllGlobals();
+    fs.rmSync(folder, { recursive: true, force: true });
   });
 
-  it('should export deactivate function', async () => {
-    const { deactivate } = await import('./extension');
-    expect(deactivate).toBeDefined();
-    expect(typeof deactivate).toBe('function');
+  it('registers every command in the manifest, and no others', async () => {
+    await activate(context());
+    expect([...testing.commands.keys()].sort())
+      .toEqual(manifest.contributes.commands.map(({ command }) => command).sort());
   });
 
-  it('should handle activation without errors', async () => {
-    const { activate } = await import('./extension');
-    const mockContext = {
-      subscriptions: [],
-      workspaceState: {} as vscode.Memento,
-      globalState: {} as vscode.Memento,
-    } as unknown as vscode.ExtensionContext;
-
-    await expect(activate(mockContext)).resolves.not.toThrow();
+  it('activates for every language it analyses', async () => {
+    await activate(context());
+    for (const event of manifest.activationEvents) {
+      const language = event.replace('onLanguage:', '');
+      const document = open(`sample.${language}`, language, 'API_KEY = "k3Jx9QpL2vRt7WmZ4nBc8YhD"');
+      await vi.waitFor(() => expect(codes(document)).toEqual(['generic-api-key']), 5000);
+    }
   });
 
-  it('should handle deactivation without errors', async () => {
-    const { deactivate } = await import('./extension');
-    await expect(deactivate()).resolves.not.toThrow();
+  it('analyses files that are already open, new files and edits', async () => {
+    const first = open('a.js', 'javascript', 'eval(x);');
+    await activate(context());
+    await vi.waitFor(() => expect(codes(first)).toEqual(['unsafe-deserialization']), 5000);
+    expect(testing.statusBar.text).toContain('$(warning) 1');
+
+    const second = open('b.js', 'javascript', 'ok();');
+    await vi.waitFor(() => expect(codes(second)).toEqual([]), 5000);
+
+    // Edits to two files within one debounce period must both be analysed.
+    type(first, 'ok();');
+    type(second, 'eval(y);');
+    await vi.waitFor(() => {
+      expect(codes(first)).toEqual([]);
+      expect(codes(second)).toEqual(['unsafe-deserialization']);
+    }, 5000);
   });
 
-  it('should initialize configuration manager on activation', async () => {
-    const { activate, getConfigManager } = await import('./extension');
-    const mockContext = {
-      subscriptions: [],
-      workspaceState: {} as vscode.Memento,
-      globalState: {} as vscode.Memento,
-    } as unknown as vscode.ExtensionContext;
-
-    await activate(mockContext);
-    
-    const configManager = getConfigManager();
-    expect(configManager).toBeDefined();
-    expect(configManager?.getConfig()).toBeDefined();
+  it('leaves other languages, diff views and closed files alone', async () => {
+    await activate(context());
+    const css = open('a.css', 'css', 'eval(x)');
+    const diff = open('b.js', 'javascript', 'eval(x);', 'git');
+    const closed = open('c.js', 'javascript', 'eval(x);');
+    closed.isClosed = true;
+    testing.emitters.close.fire(closed);
+    const last = open('d.js', 'javascript', 'eval(x);');
+    await vi.waitFor(() => expect(codes(last)).toHaveLength(1), 5000);
+    expect([codes(css), codes(diff), codes(closed)]).toEqual([undefined, undefined, undefined]);
   });
 
-  it('should initialize diagnostic manager on activation', async () => {
-    const { activate, getDiagnosticManager } = await import('./extension');
-    const mockContext = {
-      subscriptions: [],
-      workspaceState: {} as vscode.Memento,
-      globalState: {} as vscode.Memento,
-    } as unknown as vscode.ExtensionContext;
+  it('applies settings, .codeguardrc.json severities and changes to them', async () => {
+    fs.writeFileSync(path.join(folder, '.codeguardrc.json'), JSON.stringify({
+      analyzers: { security: { severity: { 'unsafe-deserialization': 'error', xss: 'hint' } }, nonsense: { enabled: 1 } }
+    }));
+    testing.settings['analyzers.secrets.enabled'] = false;
+    const document = open('a.js', 'javascript', 'eval(x); a.innerHTML = b;\nconst apiKey = "k3Jx9QpL2vRt7WmZ4nBc8YhD";');
+    await activate(context());
+    await vi.waitFor(() => expect(codes(document)).toEqual(['xss-vulnerability', 'unsafe-deserialization']), 5000);
+    expect(testing.diagnostics.get(document.uri.toString())!.map(d => d.severity)).toEqual([3, 0]);
 
-    await activate(mockContext);
-    
-    const diagnosticManager = getDiagnosticManager();
-    expect(diagnosticManager).toBeDefined();
+    await vscode.workspace.getConfiguration().update('analyzers.secrets.enabled', true);
+    await vi.waitFor(() => expect(codes(document)).toContain('generic-api-key'), 5000);
   });
 
-  it('should register commands on activation', async () => {
-    const { activate } = await import('./extension');
-    const mockContext = {
-      subscriptions: [],
-      workspaceState: {} as vscode.Memento,
-      globalState: {} as vscode.Memento,
-    } as unknown as vscode.ExtensionContext;
-
-    await activate(mockContext);
-    
-    // Verify that commands were registered
-    expect(vscode.commands.registerCommand).toHaveBeenCalledWith('codeguard.analyzeFile', expect.any(Function));
-    expect(vscode.commands.registerCommand).toHaveBeenCalledWith('codeguard.fixWithAI', expect.any(Function));
-    expect(vscode.commands.registerCommand).toHaveBeenCalledWith('codeguard.explainIssue', expect.any(Function));
-    expect(vscode.commands.registerCommand).toHaveBeenCalledWith('codeguard.ignoreIssue', expect.any(Function));
-  });
-});
-
-describe('Property Tests', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
+  it('clears findings when switched off and restores them when switched on', async () => {
+    const document = open('a.js', 'javascript', 'eval(x);');
+    await activate(context());
+    await vi.waitFor(() => expect(codes(document)).toHaveLength(1), 5000);
+    await run('codeguard.toggleEnabled');
+    expect(codes(document)).toBeUndefined();
+    await run('codeguard.toggleEnabled');
+    await vi.waitFor(() => expect(codes(document)).toHaveLength(1), 5000);
   });
 
-  /**
-   * Property 35: Activation Event Triggering
-   * **Validates: Requirements 16.2**
-   * 
-   * For any supported file type (JavaScript, TypeScript, Python, Java), 
-   * opening a file of that type should trigger extension activation if not already active.
-   */
-  it('Property 35: opening supported file types should trigger activation', async () => {
-    await fc.assert(
-      fc.asyncProperty(
-        // Generate random supported language IDs
-        fc.constantFrom('javascript', 'typescript', 'python', 'java'),
-        // Generate random file content
-        fc.string({ minLength: 0, maxLength: 500 }),
-        // Generate random file paths
-        fc.string({ minLength: 5, maxLength: 50 }).map(name => `/test/${name}`),
-        async (languageId, content, filePath) => {
-          // Create a mock text document for the supported language
-          const mockDocument = {
-            uri: vscode.Uri.parse(`file://${filePath}`),
-            fileName: filePath,
-            languageId,
-            version: 1,
-            isDirty: false,
-            isClosed: false,
-            isUntitled: false,
-            eol: 1,
-            lineCount: content.split('\n').length,
-            getText: vi.fn(() => content),
-            save: vi.fn(),
-            lineAt: vi.fn(),
-            offsetAt: vi.fn(),
-            positionAt: vi.fn(),
-            getWordRangeAtPosition: vi.fn(),
-            validateRange: vi.fn(),
-            validatePosition: vi.fn(),
-          } as unknown as vscode.TextDocument;
-
-          // Track whether activation was triggered
-          let activationTriggered = false;
-          const mockContext = {
-            subscriptions: [],
-            workspaceState: {
-              get: vi.fn(),
-              update: vi.fn(),
-              keys: vi.fn(() => []),
-            } as unknown as vscode.Memento,
-            globalState: {
-              get: vi.fn(),
-              update: vi.fn(),
-              keys: vi.fn(() => []),
-              setKeysForSync: vi.fn(),
-            } as unknown as vscode.Memento,
-            extensionUri: vscode.Uri.parse('file:///test'),
-            extensionPath: '/test',
-            asAbsolutePath: vi.fn((path: string) => `/test/${path}`),
-            storagePath: '/test/storage',
-            globalStoragePath: '/test/global-storage',
-            logPath: '/test/logs',
-            extensionMode: 3,
-            extension: {} as vscode.Extension<any>,
-            secrets: {} as vscode.SecretStorage,
-            storageUri: vscode.Uri.parse('file:///test/storage'),
-            globalStorageUri: vscode.Uri.parse('file:///test/global-storage'),
-            logUri: vscode.Uri.parse('file:///test/logs'),
-            environmentVariableCollection: {} as vscode.EnvironmentVariableCollection,
-          } as vscode.ExtensionContext;
-
-          // Import and activate the extension
-          const { activate, deactivate } = await import('./extension');
-          
-          // Simulate activation by calling activate function
-          await activate(mockContext);
-          activationTriggered = true;
-
-          // Property: Extension should activate for supported file types
-          // Verify activation occurred
-          expect(activationTriggered).toBe(true);
-          
-          // Verify that the extension registered listeners for document events
-          // which is necessary to handle file opening
-          expect(vscode.workspace.onDidOpenTextDocument).toHaveBeenCalled();
-          expect(vscode.workspace.onDidChangeTextDocument).toHaveBeenCalled();
-          expect(vscode.workspace.onDidCloseTextDocument).toHaveBeenCalled();
-
-          // Verify that commands were registered (part of activation)
-          expect(vscode.commands.registerCommand).toHaveBeenCalledWith(
-            'codeguard.analyzeFile',
-            expect.any(Function)
-          );
-
-          // Verify that diagnostic collection was created (part of activation)
-          expect(vscode.languages.createDiagnosticCollection).toHaveBeenCalledWith('codeguard');
-
-          // Clean up
-          await deactivate();
-        }
-      ),
-      { numRuns: 20 } // Run 100 iterations as specified in the task
-    );
+  it('hides an issue after "Ignore this issue"', async () => {
+    const document = open('a.js', 'javascript', 'eval(x);\neval(y);');
+    await activate(context());
+    await vi.waitFor(() => expect(codes(document)).toHaveLength(2), 5000);
+    const [first] = testing.diagnostics.get(document.uri.toString())!;
+    await run('codeguard.ignoreIssue', document, first);
+    await vi.waitFor(() => expect(codes(document)).toHaveLength(1), 5000);
+    expect(testing.diagnostics.get(document.uri.toString())![0].range.start.line).toBe(1);
   });
 
-  /**
-   * Property 34: Extension Activation Performance
-   * **Validates: Requirements 16.1**
-   * 
-   * For any VSCode startup, the extension should complete activation 
-   * (register commands, providers, initialize cache) within 500ms.
-   */
-  it('Property 34: extension activation should complete within 500ms', async () => {
-    await fc.assert(
-      fc.asyncProperty(
-        // Generate random configuration values to test various scenarios
-        fc.record({
-          enabled: fc.boolean(),
-          debounceMs: fc.integer({ min: 100, max: 2000 }),
-          maxAnalysisTimeMs: fc.integer({ min: 1000, max: 10000 }),
-          securityEnabled: fc.boolean(),
-          performanceEnabled: fc.boolean(),
-          secretsEnabled: fc.boolean(),
-          codeSmellsEnabled: fc.boolean(),
-        }),
-        async (config) => {
-          // Mock configuration with generated values
-          const mockConfiguration = {
-            get: vi.fn((key: string, defaultValue?: unknown) => {
-              const configMap: Record<string, unknown> = {
-                'enabled': config.enabled,
-                'debounceMs': config.debounceMs,
-                'maxAnalysisTimeMs': config.maxAnalysisTimeMs,
-                'analyzers.security.enabled': config.securityEnabled,
-                'analyzers.performance.enabled': config.performanceEnabled,
-                'analyzers.secrets.enabled': config.secretsEnabled,
-                'analyzers.codeSmells.enabled': config.codeSmellsEnabled,
-                'ai.enabled': false,
-                'ai.provider': 'none',
-                'ai.maxTokens': 1000,
-                'cache.enabled': true,
-                'cache.maxMemoryMB': 50,
-                'cache.maxDiskMB': 500,
-                'cache.ttlSeconds': 3600,
-                'privacy.disableNetworkFeatures': false,
-                'privacy.disableTelemetry': true,
-              };
-              return configMap[key] ?? defaultValue;
-            }),
-            update: vi.fn(),
-            has: vi.fn(),
-            inspect: vi.fn(),
-          };
+  it('reports the result of the analyse command', async () => {
+    await activate(context());
+    await run('codeguard.analyzeFile');
+    expect(testing.messages.at(-1)).toContain('No active editor');
+    const document = open('a.js', 'javascript', 'el.innerHTML = x;');
+    (vscode.window as any).activeTextEditor = { document };
+    await run('codeguard.analyzeFile');
+    expect(testing.messages.at(-1)).toBe('CodeGuard: Found 1 issue (1 error, 0 warnings)');
+  });
 
-          // Update the mock to use our generated configuration
-          vi.mocked(vscode.workspace.getConfiguration).mockReturnValue(mockConfiguration as any);
+  describe('Fix with AI', () => {
+    const line = 'const apiKey = "k3Jx9QpL2vRt7WmZ4nBc8YhD";';
+    const reply = (fixedCode: string): ReturnType<typeof vi.fn> =>
+      vi.fn(async () => Response.json({ response: `Sure:\n\`\`\`json\n${JSON.stringify({ fixedCode, explanation: 'why' })}\n\`\`\`` }));
+    const prepare = async (fetchMock: ReturnType<typeof vi.fn>): Promise<[any, unknown]> => {
+      vi.stubGlobal('fetch', fetchMock);
+      Object.assign(testing.settings, { 'ai.enabled': true, 'ai.provider': 'ollama', 'ai.model': 'codellama' });
+      const document = open('a.js', 'javascript', `const secret = "${'a1B2c3D4e5F6g7H8i9J0'}";\neval(x);\n${line}`);
+      await activate(context());
+      await vi.waitFor(() => expect(codes(document)).toHaveLength(3), 5000);
+      return [document, testing.diagnostics.get(document.uri.toString())!.find(d => d.code === 'unsafe-deserialization')];
+    };
 
-          // Create a fresh mock context for each test iteration
-          const mockContext = {
-            subscriptions: [],
-            workspaceState: {
-              get: vi.fn(),
-              update: vi.fn(),
-              keys: vi.fn(() => []),
-            } as unknown as vscode.Memento,
-            globalState: {
-              get: vi.fn(),
-              update: vi.fn(),
-              keys: vi.fn(() => []),
-              setKeysForSync: vi.fn(),
-            } as unknown as vscode.Memento,
-            extensionUri: vscode.Uri.parse('file:///test'),
-            extensionPath: '/test',
-            asAbsolutePath: vi.fn((path: string) => `/test/${path}`),
-            storagePath: '/test/storage',
-            globalStoragePath: '/test/global-storage',
-            logPath: '/test/logs',
-            extensionMode: 3, // Production mode
-            extension: {} as vscode.Extension<any>,
-            secrets: {} as vscode.SecretStorage,
-            storageUri: vscode.Uri.parse('file:///test/storage'),
-            globalStorageUri: vscode.Uri.parse('file:///test/global-storage'),
-            logUri: vscode.Uri.parse('file:///test/logs'),
-            environmentVariableCollection: {} as vscode.EnvironmentVariableCollection,
-          } as vscode.ExtensionContext;
+    it('sends the line with secrets hidden and applies the accepted fix', async () => {
+      const fetchMock = reply('JSON.parse(x);');
+      const [document, diagnostic] = await prepare(fetchMock);
+      testing.answer = 'Apply';
+      await run('codeguard.fixWithAI', document, diagnostic);
+      const [url, request] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+      expect(url).toBe('http://localhost:11434/api/generate');
+      expect(request.body).toContain('eval(x);');
+      expect(request.body).toContain('[REDACTED]');
+      expect(request.body).not.toMatch(/k3Jx9QpL|a1B2c3D4/);
+      expect(testing.edits).toMatchObject([{ text: 'JSON.parse(x);', range: { start: { line: 1, character: 0 }, end: { line: 1, character: 8 } } }]);
+    });
 
-          // Import the extension module
-          const { activate, deactivate } = await import('./extension');
-
-          // Measure activation time
-          const startTime = Date.now();
-          await activate(mockContext);
-          const activationTime = Date.now() - startTime;
-
-          // Property: Activation must complete within 500ms
-          expect(activationTime).toBeLessThan(500);
-
-          // Verify that activation completed successfully by checking that:
-          // 1. Commands were registered
-          expect(vscode.commands.registerCommand).toHaveBeenCalled();
-          
-          // 2. Diagnostic collection was created
-          expect(vscode.languages.createDiagnosticCollection).toHaveBeenCalled();
-          
-          // 3. Configuration was loaded
-          expect(vscode.workspace.getConfiguration).toHaveBeenCalled();
-
-          // Clean up
-          await deactivate();
-        }
-      ),
-      { numRuns: 20 } // Run 100 iterations as specified in the task
-    );
+    it('changes nothing when declined, when the file has changed, or when network use is off', async () => {
+      const fetchMock = reply('JSON.parse(x);');
+      const [document, diagnostic] = await prepare(fetchMock);
+      await run('codeguard.fixWithAI', document, diagnostic);
+      testing.answer = 'Apply';
+      fetchMock.mockImplementationOnce(async () => {
+        document.version++;
+        return Response.json({ response: '{"fixedCode":"x"}' });
+      });
+      await run('codeguard.fixWithAI', document, diagnostic);
+      expect(testing.messages.at(-1)).toContain('file changed');
+      await vscode.workspace.getConfiguration().update('privacy.disableNetworkFeatures', true);
+      await run('codeguard.fixWithAI', document, diagnostic);
+      expect(testing.messages.at(-1)).toContain('disableNetworkFeatures');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(testing.edits).toEqual([]);
+    });
   });
 });

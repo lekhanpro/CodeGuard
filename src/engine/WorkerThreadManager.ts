@@ -1,153 +1,176 @@
 /**
- * Worker Thread Manager
- * 
- * This module manages the worker thread lifecycle and provides a clean
- * interface for communicating with the analysis worker.
- * 
- * Requirements: 9.4, 13.5
+ * Owns the analysis worker thread: starts it, sends it requests, and replaces
+ * it when it crashes or stops responding.
  */
 
 import { Worker } from 'worker_threads';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { AnalysisRequest, AnalysisResult, IncrementalAnalysisRequest } from '../types';
-import { 
-  WorkerMessageType, 
-  WorkerRequest, 
-  WorkerResponse,
+import { AnalysisRequest, AnalysisResult } from '../types';
+import {
+  SerializableAnalysisResult,
   SerializableDiagnostic,
-  SerializableAnalysisResult
-} from './AnalysisWorker';
+  WorkerMessageType,
+  WorkerOptions,
+  WorkerRequest,
+  WorkerResponse
+} from './protocol';
 
-/**
- * Convert serializable diagnostic to vscode diagnostic
- */
-function deserializeDiagnostic(serialized: SerializableDiagnostic): vscode.Diagnostic {
-  const range = new vscode.Range(
-    new vscode.Position(serialized.range.start.line, serialized.range.start.character),
-    new vscode.Position(serialized.range.end.line, serialized.range.end.character)
-  );
-  
+/** Analysis as seen by the extension host, with real VS Code diagnostics. */
+export type HostAnalysisResult = Omit<AnalysisResult, 'diagnostics'> & {
+  diagnostics: vscode.Diagnostic[];
+};
+
+interface PendingRequest {
+  resolve: (result: unknown) => void;
+  reject: (error: Error) => void;
+  timer: NodeJS.Timeout;
+}
+
+/** Extra time allowed for the worker to start and load its cache. */
+const STARTUP_ALLOWANCE_MS = 5000;
+const SHUTDOWN_TIMEOUT_MS = 2000;
+/** Crashes in a row, with no successful reply between them, before giving up. */
+const MAX_CONSECUTIVE_FAILURES = 3;
+
+function toVSCodeDiagnostic(plain: SerializableDiagnostic): vscode.Diagnostic {
+  const { start, end } = plain.range;
   const diagnostic = new vscode.Diagnostic(
-    range,
-    serialized.message,
-    serialized.severity
+    new vscode.Range(
+      new vscode.Position(start.line, start.character),
+      new vscode.Position(end.line, end.character)
+    ),
+    plain.message,
+    plain.severity
   );
-  
-  diagnostic.source = serialized.source;
-  if (serialized.code !== undefined) {
-    diagnostic.code = serialized.code;
+  diagnostic.source = plain.source;
+  if (plain.code !== undefined) {
+    diagnostic.code = plain.code;
   }
-  
   return diagnostic;
 }
 
-/**
- * Convert serializable analysis result to vscode analysis result
- */
-function deserializeAnalysisResult(serialized: SerializableAnalysisResult): AnalysisResult {
-  return {
-    diagnostics: serialized.diagnostics.map(deserializeDiagnostic),
-    analysisTimeMs: serialized.analysisTimeMs,
-    cacheHit: serialized.cacheHit,
-    analyzersRun: serialized.analyzersRun
-  };
-}
-
-/**
- * Manager for the analysis worker thread
- * 
- * This class:
- * - Creates and manages the worker thread lifecycle
- * - Provides a promise-based API for worker communication
- * - Handles worker errors and restarts
- * - Ensures the main thread remains non-blocking
- */
 export class WorkerThreadManager {
   private worker: Worker | null = null;
-  private pendingRequests: Map<string, {
-    resolve: (result: AnalysisResult | any) => void;
-    reject: (error: Error) => void;
-  }> = new Map();
+  private pendingRequests = new Map<string, PendingRequest>();
   private requestIdCounter = 0;
-  private readonly workerPath: string;
-  private readonly timeoutMs: number;
+  private consecutiveFailures = 0;
   private isShuttingDown = false;
+  private readonly options: WorkerOptions;
+  private readonly workerPath: string;
 
-  /**
-   * Create a new WorkerThreadManager
-   * 
-   * @param timeoutMs - Maximum time in milliseconds for each analyzer (default: 5000ms)
-   */
-  constructor(timeoutMs: number = 5000) {
-    this.timeoutMs = timeoutMs;
-    // Worker file path - compiled to dist/engine/AnalysisWorker.js
-    // In production, __dirname will be dist/engine, so AnalysisWorker.js is in the same directory
-    // In tests, we need to point to the compiled version
-    const isDist = __dirname.includes('dist');
-    this.workerPath = isDist 
-      ? path.join(__dirname, 'AnalysisWorker.js')
-      : path.join(__dirname, '../../dist/engine/AnalysisWorker.js');
+  constructor(options: number | WorkerOptions = 5000, workerPath?: string) {
+    this.options = typeof options === 'number' ? { timeoutMs: options } : options;
+    // The compiled worker sits beside this file. Tests run from src/, so point them at dist/.
+    this.workerPath = workerPath ?? (path.extname(__filename) === '.ts'
+      ? path.join(__dirname, '../../dist/engine/AnalysisWorker.js')
+      : path.join(__dirname, 'AnalysisWorker.js'));
   }
 
-  /**
-   * Initialize the worker thread
-   * 
-   * @returns Promise that resolves when worker is ready
-   */
   async initialize(): Promise<void> {
     if (this.worker) {
-      return; // Already initialized
+      return;
+    }
+    if (this.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+      throw new Error('the analysis worker keeps failing; reload the window to try again');
     }
 
-    return new Promise((resolve, reject) => {
-      try {
-        // Create worker thread
-        this.worker = new Worker(this.workerPath, {
-          workerData: { timeoutMs: this.timeoutMs }
-        });
+    this.isShuttingDown = false;
+    const worker = new Worker(this.workerPath, { workerData: this.options });
+    this.worker = worker;
+    // Do not keep the process alive for an idle worker.
+    worker.unref();
 
-        // Handle messages from worker
-        this.worker.on('message', (response: WorkerResponse) => {
-          this.handleWorkerResponse(response);
-        });
-
-        // Handle worker errors
-        this.worker.on('error', (error) => {
-          console.error('Worker thread error:', error);
-          this.handleWorkerError(error);
-        });
-
-        // Handle worker exit
-        this.worker.on('exit', (code) => {
-          if (!this.isShuttingDown && code !== 0) {
-            console.error(`Worker thread exited with code ${code}`);
-            this.handleWorkerExit(code);
-          }
-        });
-
-        // Worker is ready
-        resolve();
-      } catch (error) {
-        reject(error);
+    let crash: Error | undefined;
+    worker.on('message', (response: WorkerResponse) => this.handleResponse(response));
+    worker.on('error', error => {
+      crash = error instanceof Error ? error : new Error(String(error));
+    });
+    // 'exit' always follows 'error', so cleaning up here covers both.
+    worker.on('exit', code => {
+      if (this.worker === worker) {
+        this.consecutiveFailures++;
+        this.discardWorker(crash ? `Worker error: ${crash.message}` : `Worker exited with code ${code}`);
       }
     });
   }
 
-  /**
-   * Handle response from worker thread
-   * 
-   * @param response - Response from worker
-   */
-  private handleWorkerResponse(response: WorkerResponse): void {
-    const pending = this.pendingRequests.get(response.id);
-    if (!pending) {
-      console.warn(`Received response for unknown request: ${response.id}`);
+  async analyze(request: AnalysisRequest): Promise<HostAnalysisResult> {
+    const result = await this.sendRequest<SerializableAnalysisResult>(WorkerMessageType.ANALYZE, request);
+    return { ...result, diagnostics: result.diagnostics.map(toVSCodeDiagnostic) };
+  }
+
+  async invalidateCache(fileUri: string): Promise<void> {
+    await this.sendRequest<void>(WorkerMessageType.INVALIDATE_CACHE, fileUri);
+  }
+
+  async clearCache(): Promise<void> {
+    await this.sendRequest<void>(WorkerMessageType.CLEAR_CACHE);
+  }
+
+  async getCacheStats(): Promise<{ size: number }> {
+    return this.sendRequest(WorkerMessageType.GET_CACHE_STATS);
+  }
+
+  async persistCache(): Promise<void> {
+    await this.sendRequest<void>(WorkerMessageType.PERSIST_CACHE);
+  }
+
+  /** Save the cache, then stop the thread. Never waits longer than two seconds. */
+  async shutdown(): Promise<void> {
+    const worker = this.worker;
+    if (!worker || this.isShuttingDown) {
       return;
     }
 
-    this.pendingRequests.delete(response.id);
+    this.isShuttingDown = true;
+    this.rejectPending('Worker thread shut down');
+    try {
+      await this.post<void>(worker, WorkerMessageType.SHUTDOWN, undefined, SHUTDOWN_TIMEOUT_MS);
+    } catch (error) {
+      console.warn('CodeGuard: the analysis cache may not have been saved:', error);
+    }
+    await this.discardWorker('Worker thread shut down');
+  }
 
+  isInitialized(): boolean {
+    return this.worker !== null;
+  }
+
+  private async sendRequest<T>(type: WorkerMessageType, payload?: WorkerRequest['payload']): Promise<T> {
+    if (this.isShuttingDown && this.worker) {
+      throw new Error('Worker thread is shutting down');
+    }
+    await this.initialize();
+    return this.post<T>(this.worker!, type, payload, this.options.timeoutMs + STARTUP_ALLOWANCE_MS);
+  }
+
+  private post<T>(
+    worker: Worker,
+    type: WorkerMessageType,
+    payload: WorkerRequest['payload'],
+    timeoutMs: number
+  ): Promise<T> {
+    const id = `req-${this.requestIdCounter++}`;
+    return new Promise<T>((resolve, reject) => {
+      // The analysers are synchronous, so a stuck one can only be stopped from outside.
+      const timer = setTimeout(() => {
+        void this.discardWorker(`Analysis worker did not respond within ${timeoutMs}ms`);
+      }, timeoutMs);
+      this.pendingRequests.set(id, { resolve: resolve as (result: unknown) => void, reject, timer });
+      const request: WorkerRequest = { id, type, payload };
+      worker.postMessage(request);
+    });
+  }
+
+  private handleResponse(response: WorkerResponse): void {
+    const pending = this.pendingRequests.get(response.id);
+    if (!pending) {
+      return;
+    }
+    this.consecutiveFailures = 0;
+    this.pendingRequests.delete(response.id);
+    clearTimeout(pending.timer);
     if (response.success) {
       pending.resolve(response.result);
     } else {
@@ -155,193 +178,19 @@ export class WorkerThreadManager {
     }
   }
 
-  /**
-   * Handle worker thread error
-   * 
-   * @param error - Error from worker
-   */
-  private handleWorkerError(error: Error): void {
-    // Reject all pending requests
-    for (const [id, pending] of this.pendingRequests.entries()) {
-      pending.reject(new Error(`Worker error: ${error.message}`));
-      this.pendingRequests.delete(id);
-    }
-
-    // Attempt to restart worker if not shutting down
-    if (!this.isShuttingDown) {
-      console.log('Attempting to restart worker thread...');
-      this.worker = null;
-      this.initialize().catch((err) => {
-        console.error('Failed to restart worker:', err);
-      });
-    }
-  }
-
-  /**
-   * Handle worker thread exit
-   * 
-   * @param code - Exit code
-   */
-  private handleWorkerExit(code: number): void {
-    // Reject all pending requests
-    for (const [id, pending] of this.pendingRequests.entries()) {
-      pending.reject(new Error(`Worker exited with code ${code}`));
-      this.pendingRequests.delete(id);
-    }
-
-    // Attempt to restart worker if not shutting down
-    if (!this.isShuttingDown) {
-      console.log('Attempting to restart worker thread...');
-      this.worker = null;
-      this.initialize().catch((err) => {
-        console.error('Failed to restart worker:', err);
-      });
-    }
-  }
-
-  /**
-   * Send a request to the worker thread
-   * 
-   * @param type - Message type
-   * @param payload - Request payload
-   * @returns Promise that resolves with the result
-   */
-  private async sendRequest<T>(type: WorkerMessageType, payload?: any): Promise<T> {
-    if (!this.worker) {
-      await this.initialize();
-    }
-
-    if (!this.worker) {
-      throw new Error('Worker thread not initialized');
-    }
-
-    // Generate unique request ID
-    const id = `req-${this.requestIdCounter++}`;
-
-    // Create promise for response
-    const promise = new Promise<T>((resolve, reject) => {
-      this.pendingRequests.set(id, { resolve, reject });
-    });
-
-    // Send request to worker
-    const request: WorkerRequest = {
-      id,
-      type,
-      payload
-    };
-    this.worker.postMessage(request);
-
-    return promise;
-  }
-
-  /**
-   * Analyze code using the worker thread
-   * 
-   * @param request - Analysis request
-   * @returns Promise that resolves with analysis result
-   */
-  async analyze(request: AnalysisRequest): Promise<AnalysisResult> {
-    const serializedResult = await this.sendRequest<SerializableAnalysisResult>(
-      WorkerMessageType.ANALYZE, 
-      request
-    );
-    return deserializeAnalysisResult(serializedResult);
-  }
-
-  /**
-   * Analyze code using incremental analysis in the worker thread
-   * 
-   * @param request - Incremental analysis request
-   * @returns Promise that resolves with analysis result
-   */
-  async analyzeIncremental(request: IncrementalAnalysisRequest): Promise<AnalysisResult> {
-    const serializedResult = await this.sendRequest<SerializableAnalysisResult>(
-      WorkerMessageType.ANALYZE_INCREMENTAL, 
-      request
-    );
-    return deserializeAnalysisResult(serializedResult);
-  }
-
-  /**
-   * Invalidate cache for a specific file URI
-   * 
-   * @param fileUri - File URI to invalidate
-   */
-  async invalidateCache(fileUri: string): Promise<void> {
-    await this.sendRequest<void>(WorkerMessageType.INVALIDATE_CACHE, fileUri);
-  }
-
-  /**
-   * Clear all cached results
-   */
-  async clearCache(): Promise<void> {
-    await this.sendRequest<void>(WorkerMessageType.CLEAR_CACHE);
-  }
-
-  /**
-   * Get cache statistics
-   * 
-   * @returns Cache statistics
-   */
-  async getCacheStats(): Promise<{ size: number; incremental: { syntaxTrees: number; dependencies: number } }> {
-    return this.sendRequest(WorkerMessageType.GET_CACHE_STATS);
-  }
-
-  /**
-   * Persist cache to disk
-   * 
-   * @returns Promise that resolves when cache is persisted
-   */
-  async persistCache(): Promise<void> {
-    return this.sendRequest<void>(WorkerMessageType.PERSIST_CACHE);
-  }
-
-  /**
-   * Restore cache from disk
-   * 
-   * @returns Promise that resolves when cache is restored
-   */
-  async restoreCache(): Promise<void> {
-    return this.sendRequest<void>(WorkerMessageType.RESTORE_CACHE);
-  }
-
-  /**
-   * Shutdown the worker thread
-   * 
-   * @returns Promise that resolves when worker is terminated
-   */
-  async shutdown(): Promise<void> {
-    if (!this.worker) {
-      return;
-    }
-
-    this.isShuttingDown = true;
-
-    try {
-      // Send shutdown message to worker (which will persist cache before exiting)
-      await this.sendRequest<void>(WorkerMessageType.SHUTDOWN);
-    } catch (error) {
-      // Ignore errors during shutdown
-      console.warn('Error during worker shutdown:', error);
-    }
-
-    // Terminate worker
-    await this.worker.terminate();
+  /** Forget the current worker; the next request starts a new one. */
+  private async discardWorker(reason: string): Promise<void> {
+    const worker = this.worker;
     this.worker = null;
-
-    // Reject any remaining pending requests
-    for (const [id, pending] of this.pendingRequests.entries()) {
-      pending.reject(new Error('Worker thread shut down'));
-      this.pendingRequests.delete(id);
-    }
+    this.rejectPending(reason);
+    await worker?.terminate();
   }
 
-  /**
-   * Check if worker is initialized
-   * 
-   * @returns True if worker is initialized
-   */
-  isInitialized(): boolean {
-    return this.worker !== null;
+  private rejectPending(reason: string): void {
+    for (const pending of this.pendingRequests.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error(reason));
+    }
+    this.pendingRequests.clear();
   }
 }

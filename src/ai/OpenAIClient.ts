@@ -12,7 +12,7 @@ export class OpenAIClient implements AIClient {
     limit: 1000
   };
 
-  constructor(apiKey: string, model: string = 'gpt-4') {
+  constructor(apiKey: string, model: string) {
     this.apiKey = apiKey;
     this.model = model;
     this.privacyMonitor = PrivacyMonitor.getInstance();
@@ -47,15 +47,11 @@ export class OpenAIClient implements AIClient {
           content: prompt
         }
       ],
-      max_tokens: options.maxTokens || 1000,
-      temperature: options.temperature || 0.1,
-      top_p: 1,
-      frequency_penalty: 0,
-      presence_penalty: 0
+      max_completion_tokens: options.maxTokens || 1000
     };
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), options.timeout || 3000);
+    const timeoutId = setTimeout(() => controller.abort(), options.timeout || 60000);
 
     try {
       // Record the request
@@ -79,11 +75,11 @@ export class OpenAIClient implements AIClient {
         this.updateRateLimitInfo(response.headers);
 
         if (!response.ok) {
-          const errorData = await response.json().catch(() => ({})) as any;
+          const errorData = await response.json().catch(() => ({})) as { error?: { message?: string } };
           throw new Error(`OpenAI API error: ${response.status} - ${errorData.error?.message || response.statusText}`);
         }
 
-        const data = await response.json() as any;
+        const data = await response.json() as { choices?: Array<{ message: { content: string } }> };
         
         if (!data.choices || data.choices.length === 0) {
           throw new Error('No completion choices returned from OpenAI API');
@@ -98,12 +94,12 @@ export class OpenAIClient implements AIClient {
       
       if (error instanceof Error) {
         if (error.name === 'AbortError') {
-          throw new Error('OpenAI API request timed out');
+          throw new Error('OpenAI API request timed out', { cause: error });
         }
         throw error;
       }
       
-      throw new Error('Unknown error occurred while calling OpenAI API');
+      throw new Error('Unknown error occurred while calling OpenAI API', { cause: error });
     }
   }
 

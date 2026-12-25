@@ -211,7 +211,7 @@ describe('ClaudeClient', () => {
       const requestBody = JSON.parse(callArgs[1].body);
 
       expect(requestBody.max_tokens).toBe(1000);
-      expect(requestBody.temperature).toBe(0.1);
+      expect(requestBody.temperature).toBeUndefined();
     });
 
     it('should update rate limit info from response headers', async () => {

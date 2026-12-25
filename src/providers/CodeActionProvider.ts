@@ -15,6 +15,8 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
 import { IgnoreFile, IgnoreRule } from '../types';
+import { IGNORE_FILE, relativePath } from '../diagnostics/rules';
+import { ISSUES_URL, log } from '../utils/log';
 
 /**
  * Provides code actions for CodeGuard diagnostics
@@ -218,7 +220,7 @@ export class CodeActionProvider implements vscode.CodeActionProvider {
 
       const ignoreFilePath = path.join(
         workspaceFolder.uri.fsPath,
-        '.codeguardignore'
+        IGNORE_FILE
       );
 
       // Load existing ignore file or create new one
@@ -227,7 +229,10 @@ export class CodeActionProvider implements vscode.CodeActionProvider {
         const content = fs.readFileSync(ignoreFilePath, 'utf-8');
         try {
           ignoreFile = JSON.parse(content);
-        } catch (parseError) {
+          if (!Array.isArray(ignoreFile?.rules)) {
+            throw new Error('"rules" is missing');
+          }
+        } catch {
           vscode.window.showErrorMessage(
             'CodeGuard: Failed to parse .codeguardignore file. The file may be corrupted.',
             'View File',
@@ -254,14 +259,10 @@ export class CodeActionProvider implements vscode.CodeActionProvider {
       }
 
       // Create new ignore rule
-      const relativePath = path.relative(
-        workspaceFolder.uri.fsPath,
-        document.uri.fsPath
-      );
 
       const newRule: IgnoreRule = {
         ruleId: String(diagnostic.code || 'unknown'),
-        filePattern: relativePath,
+        filePattern: relativePath(workspaceFolder.uri.fsPath, document.uri.fsPath),
         lineNumber: diagnostic.range.start.line + 1, // Convert to 1-based
         createdAt: Date.now()
       };
@@ -308,7 +309,7 @@ export class CodeActionProvider implements vscode.CodeActionProvider {
         }
       });
     } catch (error) {
-      console.error('Error adding ignore rule:', error);
+      log().error('Error adding ignore rule:', error);
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       vscode.window.showErrorMessage(
         `CodeGuard: Failed to add ignore rule - ${errorMessage}`,
@@ -316,9 +317,9 @@ export class CodeActionProvider implements vscode.CodeActionProvider {
         'Report Issue'
       ).then(action => {
         if (action === 'View Output') {
-          vscode.commands.executeCommand('workbench.action.output.toggleOutput');
+          log().show();
         } else if (action === 'Report Issue') {
-          vscode.env.openExternal(vscode.Uri.parse('https://github.com/codeguard/issues'));
+          vscode.env.openExternal(vscode.Uri.parse(ISSUES_URL));
         }
       });
     }
@@ -343,9 +344,8 @@ export class CodeActionProvider implements vscode.CodeActionProvider {
         `CodeGuard: ${diagnostic.code || 'Issue'} Explanation`,
         vscode.ViewColumn.Beside,
         {
-          enableScripts: true,
-          localResourceRoots: [],
-          retainContextWhenHidden: true
+          enableScripts: false,
+          localResourceRoots: []
         }
       );
 
@@ -361,7 +361,7 @@ export class CodeActionProvider implements vscode.CodeActionProvider {
       // Show success message
       vscode.window.setStatusBarMessage('$(book) CodeGuard: Explanation opened', 3000);
     } catch (error) {
-      console.error('Error showing explanation:', error);
+      log().error('Error showing explanation:', error);
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       vscode.window.showErrorMessage(
         `CodeGuard: Failed to show explanation - ${errorMessage}`,
@@ -369,7 +369,7 @@ export class CodeActionProvider implements vscode.CodeActionProvider {
         'Try Again'
       ).then(action => {
         if (action === 'View Output') {
-          vscode.commands.executeCommand('workbench.action.output.toggleOutput');
+          log().show();
         } else if (action === 'Try Again') {
           CodeActionProvider.executeExplainAction(diagnostic, _context);
         }
@@ -386,16 +386,16 @@ export class CodeActionProvider implements vscode.CodeActionProvider {
   private static generateExplanation(diagnostic: vscode.Diagnostic): {
     title: string;
     description: string;
-    impact: string;
-    howToFix: string;
-    examples: { bad: string; good: string };
+    impact?: string;
+    howToFix?: string;
+    examples?: { bad: string; good: string };
     references: string[];
   } {
-    const code = String(diagnostic.code || 'unknown');
+    const code = String(diagnostic.code || 'unknown').replace(/^dataflow-/, '');
 
     // Generate explanation based on diagnostic code
     // This is a simplified version - in production, this would be more comprehensive
-    const explanations: Record<string, any> = {
+    const explanations: Record<string, ReturnType<typeof CodeActionProvider.generateExplanation>> = {
       'sql-injection': {
         title: 'SQL Injection Vulnerability',
         description:
@@ -413,7 +413,7 @@ export class CodeActionProvider implements vscode.CodeActionProvider {
           'https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html'
         ]
       },
-      'xss': {
+      'xss-vulnerability': {
         title: 'Cross-Site Scripting (XSS) Vulnerability',
         description:
           'XSS vulnerabilities occur when user input is inserted into HTML without proper escaping, allowing attackers to inject malicious scripts that execute in other users\' browsers.',
@@ -487,13 +487,7 @@ export class CodeActionProvider implements vscode.CodeActionProvider {
     return (
       explanations[code] || {
         title: diagnostic.message,
-        description: 'This issue was detected by CodeGuard analysis.',
-        impact: 'The severity of this issue is: ' + this.getSeverityText(diagnostic.severity),
-        howToFix: 'Review the code and apply appropriate fixes based on the issue type.',
-        examples: {
-          bad: 'No example available',
-          good: 'No example available'
-        },
+        description: `Reported by the CodeGuard rule "${code}".`,
         references: []
       }
     );
@@ -529,12 +523,13 @@ export class CodeActionProvider implements vscode.CodeActionProvider {
    */
   private static getWebviewContent(
     diagnostic: vscode.Diagnostic,
-    explanation: any
+    explanation: ReturnType<typeof CodeActionProvider.generateExplanation>
   ): string {
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>CodeGuard Explanation</title>
     <style>
@@ -613,7 +608,7 @@ export class CodeActionProvider implements vscode.CodeActionProvider {
     </style>
 </head>
 <body>
-    <h1>${explanation.title}</h1>
+    <h1>${this.escapeHtml(explanation.title)}</h1>
     
     <div class="severity severity-${this.getSeverityClass(diagnostic.severity)}">
         ${this.getSeverityText(diagnostic.severity)}
@@ -621,10 +616,10 @@ export class CodeActionProvider implements vscode.CodeActionProvider {
 
     <div class="section">
         <h2>📋 Description</h2>
-        <p>${explanation.description}</p>
+        <p>${this.escapeHtml(explanation.description)}</p>
     </div>
 
-    <div class="section">
+    ${explanation.examples ? `<div class="section">
         <h2>⚠️ Impact</h2>
         <p>${explanation.impact}</p>
     </div>
@@ -646,7 +641,7 @@ export class CodeActionProvider implements vscode.CodeActionProvider {
         <div class="code-block good-example">
             <pre><code>${this.escapeHtml(explanation.examples.good)}</code></pre>
         </div>
-    </div>
+    </div>` : ''}
 
     ${
       explanation.references.length > 0

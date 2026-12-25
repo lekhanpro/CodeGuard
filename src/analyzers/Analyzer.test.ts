@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import * as vscode from 'vscode';
 import { AnalyzerRegistry, BaseAnalyzer, analyzerRegistry } from './Analyzer';
-import { AnalysisContext, IncrementalAnalysisContext } from '../types';
+import { AnalysisContext } from '../types';
 
 // Mock VSCode API
 vi.mock('vscode', () => ({
@@ -52,20 +52,6 @@ class MockAnalyzer extends BaseAnalyzer {
 
   async analyze(context: AnalysisContext): Promise<vscode.Diagnostic[]> {
     // Simple mock implementation
-    return [];
-  }
-}
-
-/**
- * Mock analyzer with incremental support
- */
-class IncrementalMockAnalyzer extends MockAnalyzer {
-  supportsIncremental(): boolean {
-    return true;
-  }
-
-  async analyzeIncremental(context: IncrementalAnalysisContext): Promise<vscode.Diagnostic[]> {
-    // Mock incremental analysis
     return [];
   }
 }
@@ -267,19 +253,6 @@ describe('AnalyzerRegistry', () => {
 });
 
 describe('BaseAnalyzer', () => {
-  describe('supportsIncremental', () => {
-    it('should return false by default', () => {
-      const analyzer = new MockAnalyzer('test', ['javascript']);
-
-      expect(analyzer.supportsIncremental()).toBe(false);
-    });
-
-    it('should return true when overridden', () => {
-      const analyzer = new IncrementalMockAnalyzer('test', ['javascript']);
-
-      expect(analyzer.supportsIncremental()).toBe(true);
-    });
-  });
 
   describe('createDiagnostic', () => {
     it('should create diagnostic with correct properties', () => {
@@ -350,24 +323,6 @@ describe('BaseAnalyzer', () => {
       expect((analyzer as any).isLanguageSupported('javascript')).toBe(true);
       expect((analyzer as any).isLanguageSupported('python')).toBe(true);
       expect((analyzer as any).isLanguageSupported('java')).toBe(true);
-    });
-  });
-
-  describe('analyzeIncremental fallback', () => {
-    it('should fall back to full analysis when not overridden', async () => {
-      const analyzer = new MockAnalyzer('test', ['javascript']);
-      const context: IncrementalAnalysisContext = {
-        fileUri: 'test.js',
-        content: 'const x = 1;',
-        languageId: 'javascript',
-        config: { enabled: true, severity: {} },
-        affectedRanges: [new vscode.Range(0, 0, 0, 10)]
-      };
-
-      // The default implementation should call analyze
-      const result = await analyzer.analyzeIncremental?.(context);
-
-      expect(result).toEqual([]);
     });
   });
 });

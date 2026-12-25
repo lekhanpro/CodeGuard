@@ -45,7 +45,8 @@ export interface CacheOptions {
  */
 export class TwoLevelCache implements CacheManager {
   private memoryCache: LRUCache<string, CacheEntry>;
-  private diskCache: DiskCache;
+  /** Undefined when no storage folder was given or it cannot be written to. */
+  private diskCache: DiskCache | undefined;
   private stats: {
     hits: number;
     misses: number;
@@ -67,20 +68,11 @@ export class TwoLevelCache implements CacheManager {
     this.memoryCache = new LRUCache<string, CacheEntry>({
       max: 1000, // Max number of entries
       maxSize: this.maxMemorySize,
-      sizeCalculation: (entry) => this.calculateEntrySize(entry),
-      dispose: (entry) => {
-        // When evicted from memory, ensure it's in disk cache
-        this.diskCache.set(entry.key, entry).catch(err => {
-          console.error('Failed to persist evicted entry to disk:', err);
-        });
-      }
+      sizeCalculation: (entry) => this.calculateEntrySize(entry)
     });
 
     // Initialize disk cache
-    this.diskCache = new DiskCache(
-      options.storagePath ?? this.getDefaultStoragePath(),
-      this.maxDiskSize
-    );
+    this.diskCache = openDiskCache(options.storagePath, this.maxDiskSize);
 
     // Initialize statistics
     this.stats = {
@@ -116,7 +108,7 @@ export class TwoLevelCache implements CacheManager {
     }
 
     // Try disk cache second
-    const diskEntry = await this.diskCache.get(key);
+    const diskEntry = await this.diskCache?.get(key);
     if (diskEntry) {
       // Check if entry is still valid
       if (this.isEntryValid(diskEntry)) {
@@ -129,7 +121,7 @@ export class TwoLevelCache implements CacheManager {
         return diskEntry.value;
       } else {
         // Entry expired, remove it
-        await this.diskCache.delete(key);
+        await this.diskCache?.delete(key);
       }
     }
 
@@ -161,7 +153,7 @@ export class TwoLevelCache implements CacheManager {
     this.memoryCache.set(key, entry);
 
     // Store in disk cache asynchronously
-    await this.diskCache.set(key, entry);
+    await this.diskCache?.set(key, entry);
   }
 
   /**
@@ -169,7 +161,7 @@ export class TwoLevelCache implements CacheManager {
    */
   async invalidate(key: string): Promise<void> {
     this.memoryCache.delete(key);
-    await this.diskCache.delete(key);
+    await this.diskCache?.delete(key);
   }
 
   /**
@@ -177,7 +169,7 @@ export class TwoLevelCache implements CacheManager {
    */
   async clear(): Promise<void> {
     this.memoryCache.clear();
-    await this.diskCache.clear();
+    await this.diskCache?.clear();
     this.stats.hits = 0;
     this.stats.misses = 0;
   }
@@ -205,7 +197,7 @@ export class TwoLevelCache implements CacheManager {
     const entries = Array.from(this.memoryCache.entries());
     
     for (const [key, entry] of entries) {
-      await this.diskCache.set(key, entry);
+      await this.diskCache?.set(key, entry);
     }
   }
 
@@ -213,7 +205,7 @@ export class TwoLevelCache implements CacheManager {
    * Restore cache from disk (called on startup)
    */
   async restore(): Promise<void> {
-    const entries = await this.diskCache.getAll();
+    const entries = (await this.diskCache?.getAll()) ?? [];
     
     for (const entry of entries) {
       // Only restore valid entries
@@ -221,7 +213,7 @@ export class TwoLevelCache implements CacheManager {
         this.memoryCache.set(entry.key, entry);
       } else {
         // Remove expired entries
-        await this.diskCache.delete(entry.key);
+        await this.diskCache?.delete(entry.key);
       }
     }
   }
@@ -245,19 +237,22 @@ export class TwoLevelCache implements CacheManager {
   }
 
   /**
-   * Get default storage path for disk cache
-   */
-  private getDefaultStoragePath(): string {
-    // Use a temporary directory for now
-    // In a real VSCode extension, this would use context.globalStorageUri
-    return path.join(process.cwd(), '.cache', 'codeguard');
-  }
-
-  /**
    * Compute content hash for cache key generation
    */
   static computeHash(content: string): string {
     return crypto.createHash('sha256').update(content).digest('hex');
+  }
+}
+
+function openDiskCache(storagePath: string | undefined, maxSize: number): DiskCache | undefined {
+  if (!storagePath) {
+    return undefined;
+  }
+  try {
+    return new DiskCache(storagePath, maxSize);
+  } catch (error) {
+    console.error('CodeGuard: disk cache unavailable, caching in memory only:', error);
+    return undefined;
   }
 }
 
@@ -282,6 +277,7 @@ class DiskCache {
     
     // Load index
     this.loadIndex();
+    this.removeStrayFiles();
   }
 
   /**
@@ -394,6 +390,18 @@ class DiskCache {
   private ensureStorageDirectory(): void {
     if (!fs.existsSync(this.storagePath)) {
       fs.mkdirSync(this.storagePath, { recursive: true });
+    }
+  }
+
+  /** Several windows share the folder, and the last to save the index can leave out others' files. */
+  private removeStrayFiles(): void {
+    const known = new Set([this.indexPath, ...[...this.index.keys()].map(key => this.getFilePath(key))]);
+    const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
+    for (const name of fs.readdirSync(this.storagePath)) {
+      const file = path.join(this.storagePath, name);
+      if (name.endsWith('.json') && !known.has(file) && fs.statSync(file).mtimeMs < dayAgo) {
+        fs.unlinkSync(file);
+      }
     }
   }
 
