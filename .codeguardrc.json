@@ -1,5 +1,4 @@
 {
-  "$schema": "https://json.schemastore.org/codeguardrc.json",
   "enabled": true,
   "debounceMs": 500,
   "maxAnalysisTimeMs": 5000,
@@ -19,19 +18,12 @@
       "severity": {
         "nested-loops": "warning",
         "blocking-operation": "warning",
-        "memory-leak": "error",
+        "memory-leak": "warning",
         "inefficient-string": "info"
       }
     },
     "secrets": {
-      "enabled": true,
-      "severity": {
-        "aws-access-key": "error",
-        "generic-api-key": "warning",
-        "password-assignment": "error",
-        "jwt-token": "warning",
-        "private-key": "error"
-      }
+      "enabled": true
     },
     "codeSmells": {
       "enabled": true,
@@ -43,20 +35,5 @@
         "deep-nesting": "warning"
       }
     }
-  },
-  "ai": {
-    "enabled": false,
-    "provider": "none",
-    "maxTokens": 1000
-  },
-  "cache": {
-    "enabled": true,
-    "maxMemoryMB": 50,
-    "maxDiskMB": 500,
-    "ttlSeconds": 3600
-  },
-  "privacy": {
-    "disableNetworkFeatures": false,
-    "disableTelemetry": true
   }
 }

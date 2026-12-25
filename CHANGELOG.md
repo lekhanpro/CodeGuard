@@ -5,6 +5,36 @@ All notable changes to the CodeGuard extension will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- The extension did not start: the package left out its `lru-cache` dependency
+- Analysis could not run at all: the worker thread loaded the `vscode` module, which does not exist there
+- The analyser and cache settings, severities in `.codeguardrc.json` and rules in `.codeguardignore` had no effect
+- Editing two files in quick succession analysed only the last one
+- A workspace setting reset other user settings in the same group to their defaults
+- A crashing worker was restarted forever, and closing the window waited for a reply that never came
+- The cache was written to the current directory; it is now in the extension's storage folder
+- Most secret rules could never match
+- Many false positives, including text in comments and strings, parameterised SQL, literal `innerHTML`,
+  `model.eval()`, `JSON.parse`, one-shot timers, `with open(...)` and `if`/`for` blocks counted as functions
+- Many misses, including multi-line and f-string SQL, HTML built from strings, functions whose
+  parameters span several lines, and Python loops that unpack values
+
+### Added
+- Status bar issue count
+- *Fix with AI*, which was a placeholder. It supports OpenAI, Claude and Ollama, and hides detected secrets
+- `.jsx` and `.tsx` files
+- GitHub, Slack and Google token formats, JSX `__html` and tagged SQL templates
+
+### Changed
+- `memory-leak` is a warning instead of an error
+- AI fixes need `codeguard.ai.model` to be set
+- A project can no longer turn off `privacy.disableNetworkFeatures` when the user has turned it on
+
+### Removed
+- The unused incremental analysis and hover code
+
 ## [0.1.1] - 2026-01-25
 
 ### Fixed
@@ -44,6 +74,3 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Property-based testing with fast-check
 - Unit, integration, and end-to-end tests
 - Performance benchmarks
-
-[0.1.1]: https://github.com/lekhanpro/CodeGuard/releases/tag/v0.1.1
-[0.1.0]: https://github.com/lekhanpro/CodeGuard/releases/tag/v0.1.0
