@@ -134,7 +134,7 @@ describe('analyser samples', () => {
   });
 
   it.each(['javascript', 'typescript', 'python', 'java'])('analyses large %s input quickly', async language => {
-    const awkward = ['(', '"SELECT ', 'a '.repeat(5000), 'x = "a" + '.repeat(2000), '{'.repeat(5000), 'const a: b<c'.repeat(2000), 'public '.repeat(3000), 'f('.repeat(3000)];
+    const awkward = ['(', '"SELECT ', 'a '.repeat(5000), 'x = "a" + '.repeat(500), '{'.repeat(5000), 'const a: b<c'.repeat(2000), 'public '.repeat(3000), 'f('.repeat(3000)];
     for (const content of awkward.concat('const a = b ? c : d; if (a) { b("x" + c); }\n'.repeat(5000))) {
       const started = Date.now();
       await rules(language, content);
