@@ -19,19 +19,17 @@ import { SecretScanner } from './SecretScanner';
  * filtering out low-entropy test data.
  */
 
+/** Uniformly random text. `fc.string` favours words such as "propertyIsEnumerable". */
+const randomText = (minLength: number, maxLength: number, characters: string): fc.Arbitrary<string> =>
+  fc.array(fc.constantFrom(...characters), { minLength, maxLength }).map(chosen => chosen.join(''));
+
 /**
  * Generator for high-entropy strings (likely real secrets)
  */
-const highEntropyStringGenerator = fc.string({
-  minLength: 20,
-  maxLength: 40,
-  unit: fc.constantFrom(
-    ...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_-'.split('')
-  )
-}).filter(str => {
+const highEntropyStringGenerator = randomText(20, 40, 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_-').filter(str => {
   // Ensure high entropy by checking character diversity
   const uniqueChars = new Set(str).size;
-  return uniqueChars / str.length > 0.5; // At least 50% unique characters
+  return uniqueChars / str.length > 0.65; // Mostly unique characters
 });
 
 /**
@@ -68,11 +66,7 @@ const awsAccessKeyGenerator = fc.record({
   prefix: fc.constant('AKIA')
 }).chain(({ entropy, prefix }) => {
   if (entropy === 'high') {
-    return fc.string({ 
-      minLength: 16, 
-      maxLength: 16,
-      unit: fc.constantFrom(...'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'.split(''))
-    }).map(suffix => ({
+    return randomText(16, 16, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789').map(suffix => ({
       key: prefix + suffix,
       shouldDetect: true,
       patternType: 'aws-access-key'
@@ -118,11 +112,7 @@ const passwordGenerator = fc.record({
   
   if (entropy === 'high') {
     // High entropy password
-    value = fc.sample(fc.string({ 
-      minLength: 12, 
-      maxLength: 20,
-      unit: fc.constantFrom(...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*'.split(''))
-    }), 1)[0];
+    value = fc.sample(randomText(12, 20, 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*'), 1)[0];
   } else {
     // Low entropy password (test data)
     value = 'password123';
@@ -147,21 +137,9 @@ const jwtTokenGenerator = fc.record({
   
   if (entropy === 'high') {
     // Generate realistic JWT structure
-    const header = fc.sample(fc.string({ 
-      minLength: 20, 
-      maxLength: 30,
-      unit: fc.constantFrom(...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-'.split(''))
-    }), 1)[0];
-    const payload = fc.sample(fc.string({ 
-      minLength: 20, 
-      maxLength: 30,
-      unit: fc.constantFrom(...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-'.split(''))
-    }), 1)[0];
-    const signature = fc.sample(fc.string({ 
-      minLength: 20, 
-      maxLength: 30,
-      unit: fc.constantFrom(...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-'.split(''))
-    }), 1)[0];
+    const header = fc.sample(randomText(20, 30, 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-'), 1)[0];
+    const payload = fc.sample(randomText(20, 30, 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-'), 1)[0];
+    const signature = fc.sample(randomText(20, 30, 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-'), 1)[0];
     token = `eyJ${header}.eyJ${payload}.${signature}`;
   } else {
     // Low entropy JWT (test data)

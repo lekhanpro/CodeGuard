@@ -127,7 +127,7 @@ const memoryLeakGenerator = fc.record({
       code += `}\n`;
     } else if (leakType === 'file-handle') {
       code = `function readFile() {\n`;
-      code += `  const stream = fs.createReadStream('file.txt');\n`;
+      code += `  const stream = fs.createWriteStream('file.txt');\n`;
       if (hasCleanup) {
         code += `  stream.on('end', () => stream.close());\n`;
       }
@@ -150,7 +150,7 @@ const memoryLeakGenerator = fc.record({
     leakType,
     hasCleanup,
     language,
-    shouldDetect: !hasCleanup // Only detect if no cleanup
+    shouldDetect: code !== '' && !hasCleanup // Only detect if no cleanup
   };
 });
 
@@ -165,7 +165,7 @@ const inefficientStringGenerator = fc.record({
   
   if (language === 'javascript' || language === 'typescript') {
     if (inLoop) {
-      code = `for (let i = 0; i < items.length; i++) {\n`;
+      code = `let result = '';\nfor (let i = 0; i < items.length; i++) {\n`;
       code += `  result += items[i];\n`;
       code += `}\n`;
     } else {
@@ -173,14 +173,14 @@ const inefficientStringGenerator = fc.record({
     }
   } else if (language === 'python') {
     if (inLoop) {
-      code = `for item in items:\n`;
+      code = `result = ''\nfor item in items:\n`;
       code += `    result += item\n`;
     } else {
       code = `result += item\n`;
     }
   } else if (language === 'java') {
     if (inLoop) {
-      code = `for (int i = 0; i < items.length; i++) {\n`;
+      code = `String result = "";\nfor (int i = 0; i < items.length; i++) {\n`;
       code += `  result += items[i];\n`;
       code += `}\n`;
     } else {
@@ -358,7 +358,7 @@ describe('PerformanceAnalyzer - Property Tests', () => {
                 d.message.toLowerCase().includes('memory leak')
               );
               expect(leakDiagnostic).toBeDefined();
-              expect(leakDiagnostic?.severity).toBe(vscode.DiagnosticSeverity.Error);
+              expect(leakDiagnostic?.severity).toBe(vscode.DiagnosticSeverity.Warning);
             } else {
               // Property: Code with proper cleanup SHOULD NOT be flagged
               const leakDiagnostics = diagnostics.filter(d => d.code === 'memory-leak');
@@ -575,7 +575,7 @@ describe('PerformanceAnalyzer - Property Tests', () => {
       
       const memoryLeakDiagnostic = memoryLeakDiagnostics.find(d => d.code === 'memory-leak');
       if (memoryLeakDiagnostic) {
-        expect(memoryLeakDiagnostic.severity).toBe(vscode.DiagnosticSeverity.Error);
+        expect(memoryLeakDiagnostic.severity).toBe(vscode.DiagnosticSeverity.Warning);
       }
       
       // Nested loops should be warnings

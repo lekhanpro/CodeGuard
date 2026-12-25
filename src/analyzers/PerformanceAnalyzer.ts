@@ -7,20 +7,14 @@
  * Requirements: 4.1, 4.2, 4.3, 4.4, 4.5
  */
 
-import * as vscode from 'vscode';
+import { Diagnostic, DiagnosticSeverity, Range } from '../types/diagnostics';
 import { BaseAnalyzer } from './Analyzer';
+import { SourceText } from './SourceText';
 import { AnalysisContext } from '../types';
 
 /**
  * Performance issue type
  */
-// type PerformanceIssueType = 
-//   | 'nested-loops' 
-//   | 'blocking-operation' 
-//   | 'memory-leak' 
-//   | 'inefficient-string' 
-//   | 'unnecessary-recomputation';
-
 /**
  * Performance issue details
  */
@@ -30,10 +24,26 @@ import { AnalysisContext } from '../types';
 //   startChar: number;
 //   endChar: number;
 //   message: string;
-//   severity: vscode.DiagnosticSeverity;
+//   severity: DiagnosticSeverity;
 //   complexity?: string;
 //   suggestion?: string;
 // }
+
+interface Loop {
+  start: number;
+  end: number;
+  line: number;
+}
+
+interface LeakRule {
+  pattern: RegExp;
+  /** Releasing call that, found anywhere in the file, silences the rule. */
+  cleanupPattern: RegExp;
+  /** Shows, within the same statement, that the resource is released. */
+  releasedBy?: RegExp;
+  message: string;
+  suggestion: string;
+}
 
 /**
  * Performance Analyzer implementation
@@ -55,636 +65,331 @@ export class PerformanceAnalyzer extends BaseAnalyzer {
    * @param context - Analysis context
    * @returns Array of diagnostics for detected performance issues
    */
-  async analyze(context: AnalysisContext): Promise<vscode.Diagnostic[]> {
+  async analyze(context: AnalysisContext): Promise<Diagnostic[]> {
     if (!this.isLanguageSupported(context.languageId)) {
       return [];
     }
 
-    const diagnostics: vscode.Diagnostic[] = [];
-    const lines = context.content.split('\n');
+    const diagnostics: Diagnostic[] = [];
+    const source = new SourceText(context.content, context.languageId);
 
     // Detect nested loops (Requirement 4.1)
-    diagnostics.push(...this.detectNestedLoops(lines, context.languageId));
+    diagnostics.push(...this.detectNestedLoops(source));
 
     // Detect blocking operations in async contexts (Requirement 4.2)
-    diagnostics.push(...this.detectBlockingOperations(lines, context.languageId));
+    diagnostics.push(...this.detectBlockingOperations(source));
 
     // Detect memory leak patterns (Requirement 4.3)
-    diagnostics.push(...this.detectMemoryLeaks(lines, context.languageId));
+    diagnostics.push(...this.detectMemoryLeaks(source));
 
     // Detect inefficient string concatenation (Requirement 4.4)
-    diagnostics.push(...this.detectInefficientStringOps(lines, context.languageId));
+    diagnostics.push(...this.detectInefficientStringOps(source));
 
     // Detect unnecessary re-computations (Requirement 4.5)
-    diagnostics.push(...this.detectUnnecessaryRecomputations(lines, context.languageId));
+    diagnostics.push(...this.detectUnnecessaryRecomputations(source));
 
     return diagnostics;
   }
 
   /**
-   * Detect nested loops with O(n³) or worse complexity
-   * Requirement 4.1
-   * 
-   * @param lines - Lines of code
-   * @param languageId - Programming language
-   * @returns Array of diagnostics
+   * Report loops nested three or more deep, once per nest, at the innermost loop.
    */
-  private detectNestedLoops(lines: string[], languageId: string): vscode.Diagnostic[] {
-    const diagnostics: vscode.Diagnostic[] = [];
-    const loopPatterns = this.getLoopPatterns(languageId);
-    
-    // Track nesting depth
-    const nestingStack: Array<{ line: number; type: string; indent: number }> = [];
-    
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const trimmedLine = line.trim();
-      
-      // Skip comments and empty lines
-      if (this.isCommentOrEmpty(trimmedLine, languageId)) {
+  private detectNestedLoops(source: SourceText): Diagnostic[] {
+    const diagnostics: Diagnostic[] = [];
+    const loops = this.findLoops(source);
+
+    loops.forEach((loop, index) => {
+      const depth = loops.filter((outer, i) => i <= index && this.encloses(outer, loop)).length + 1;
+      const hasInner = loops.some((inner, i) => i > index && this.encloses(loop, inner));
+      if (depth >= 3 && !hasInner) {
+        const line = source.lines[loop.line];
+        diagnostics.push(this.createDiagnostic(
+          new Range(loop.line, line.length - line.trimStart().length, loop.line, line.trimEnd().length),
+          `Nested loop with O(n^${depth}) complexity detected. Consider optimizing with hash maps, memoization, or algorithmic improvements.`,
+          DiagnosticSeverity.Warning,
+          'nested-loops'
+        ));
+      }
+    });
+    return diagnostics;
+  }
+
+  private encloses(outer: Loop, inner: Loop): boolean {
+    return outer.start < inner.start && inner.start < outer.end;
+  }
+
+  private findLoops(source: SourceText): Loop[] {
+    const { bare } = source;
+    const loops: Loop[] = [];
+    if (source.isPython) {
+      for (const match of bare.matchAll(/^[ \t]*(?:async[ \t]+)?(?:for\b[^\n]*\bin\b|while\b)/gm)) {
+        const start = match.index + match[0].length - match[0].trimStart().length;
+        const endLine = source.blockEndLine(start);
+        loops.push({ start, line: source.lineOf(start), end: source.lineStart(endLine) + source.lines[endLine].length });
+      }
+      return loops;
+    }
+
+    const isJs = source.languageId !== 'java';
+    const pattern = isJs
+      ? /\bfor\s*(?:await\s*)?\(|\bwhile\s*\(|\bdo\s*\{|\.(?:forEach|map|filter|reduce|some|every|find|flatMap)\s*\(/g
+      : /\bfor\s*\(|\bwhile\s*\(|\bdo\s*\{/g;
+    for (const match of bare.matchAll(pattern)) {
+      const start = match.index;
+      const open = start + match[0].length - 1;
+      let end: number;
+      if (match[0].startsWith('.')) {
+        // Only callbacks with a body of their own can hold another loop.
+        end = source.closing(open);
+      } else if (match[0].endsWith('{')) {
+        end = source.closing(open);
+      } else {
+        const body = source.skipSpace(source.closing(open) + 1);
+        if (match[0].startsWith('while') && (bare[body] === ';' || /\}\s*$/.test(bare.slice(Math.max(0, start - 50), start)) && !/^[{\w]/.test(bare.slice(body, body + 1)))) {
+          continue; // The end of a do ... while.
+        }
+        end = bare[body] === '{' ? source.closing(body) : source.expressionEnd(body);
+      }
+      loops.push({ start, line: source.lineOf(start), end });
+    }
+    return loops;
+  }
+
+  /**
+   * Report synchronous I/O inside async functions.
+   */
+  private detectBlockingOperations(source: SourceText): Diagnostic[] {
+    const starts = source.isPython
+      ? /\basync\s+def\b/g
+      : /\basync\s+(?:function\b|\([^()]*\)\s*(?::[^=]*)?=>|\w+\s*=>|[\w$]+\s*\()/g;
+    if (source.languageId === 'java') {
+      return [];
+    }
+
+    const spans = [...source.bare.matchAll(starts)].map(match => {
+      const endLine = source.blockEndLine(match.index);
+      return { start: match.index, end: source.lineStart(endLine) + source.lines[endLine].length };
+    });
+    const diagnostics: Diagnostic[] = [];
+    for (const { pattern, suggestion } of this.getBlockingPatterns(source.languageId)) {
+      for (const match of source.bare.matchAll(pattern)) {
+        if (spans.some(span => match.index > span.start && match.index < span.end)) {
+          diagnostics.push(this.createDiagnostic(
+            source.range(match.index, match.index + match[0].length),
+            `Blocking operation '${match[0]}' in async context. ${suggestion}`,
+            DiagnosticSeverity.Warning,
+            'blocking-operation'
+          ));
+        }
+      }
+    }
+    return diagnostics;
+  }
+
+  /**
+   * Report listeners, timers and files that are never released in the same file.
+   */
+  private detectMemoryLeaks(source: SourceText): Diagnostic[] {
+    const diagnostics: Diagnostic[] = [];
+    for (const rule of this.getMemoryLeakPatterns(source.languageId)) {
+      if (rule.cleanupPattern.test(source.bare)) {
         continue;
       }
-      
-      // Calculate indentation
-      const indent = line.length - line.trimStart().length;
-      
-      // Pop loops that have ended (based on indentation)
-      while (nestingStack.length > 0 && nestingStack[nestingStack.length - 1].indent >= indent) {
-        nestingStack.pop();
-      }
-      
-      // Check if this line starts a loop
-      for (const pattern of loopPatterns) {
-        if (pattern.test(trimmedLine)) {
-          const currentDepth = nestingStack.length + 1;
-          
-          // Report if nesting depth is 3 or more (O(n³) or worse)
-          if (currentDepth >= 3) {
-            const complexity = `O(n^${currentDepth})`;
-            const range = new vscode.Range(i, 0, i, line.length);
-            
-            diagnostics.push(
-              this.createDiagnostic(
-                range,
-                `Nested loop with ${complexity} complexity detected. Consider optimizing with hash maps, memoization, or algorithmic improvements.`,
-                vscode.DiagnosticSeverity.Warning,
-                'nested-loops'
-              )
-            );
-          }
-          
-          // Add to nesting stack
-          nestingStack.push({ line: i, type: 'loop', indent });
-          break;
+      for (const match of source.bare.matchAll(rule.pattern)) {
+        const line = source.lineOf(match.index);
+        const statement = source.bare.slice(source.lineStart(line), source.expressionEnd(match.index));
+        if (!rule.releasedBy?.test(statement) && !this.inTryHeader(source, match.index)) {
+          diagnostics.push(this.createDiagnostic(
+            source.range(match.index, match.index + match[0].length),
+            `Potential memory leak: ${rule.message}. ${rule.suggestion}`,
+            DiagnosticSeverity.Warning,
+            'memory-leak'
+          ));
         }
       }
     }
-    
+    return diagnostics;
+  }
+
+  /** Whether `offset` is inside the parentheses of a Java try-with-resources. */
+  private inTryHeader(source: SourceText, offset: number): boolean {
+    return source.languageId === 'java' &&
+      [...source.bare.matchAll(/\btry\s*\(/g)].some(match =>
+        match.index < offset && source.closing(match.index + match[0].length - 1) > offset);
+  }
+
+  /**
+   * Report strings that grow by concatenation inside a loop.
+   */
+  private detectInefficientStringOps(source: SourceText): Diagnostic[] {
+    const { bare } = source;
+    const loops = this.findLoops(source);
+    if (loops.length === 0) {
+      return [];
+    }
+
+    const declared = source.languageId === 'java'
+      ? /\bString\s+(\w+)\b/g
+      : /(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?::\s*(?:string|str)\s*)?=\s*[fru]?["'`]/g;
+    const stringNames = new Set([...bare.matchAll(declared)].map(match => match[1]));
+    const suggestion = source.isPython
+      ? 'Collect the parts in a list and use "".join()'
+      : source.languageId === 'java'
+        ? 'Use StringBuilder instead of string concatenation'
+        : 'Collect the parts in an array and use join()';
+
+    const diagnostics: Diagnostic[] = [];
+    for (const match of bare.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?:\+=|=\s*\1\s*\+)(?!\+)\s*(["'`])?/g)) {
+      const inLoop = loops.some(loop => match.index > loop.start && match.index < loop.end);
+      if (inLoop && (match[2] || stringNames.has(match[1]))) {
+        diagnostics.push(this.createDiagnostic(
+          source.range(match.index, match.index + match[0].length),
+          `Inefficient string concatenation in loop. ${suggestion}`,
+          DiagnosticSeverity.Information,
+          'inefficient-string'
+        ));
+      }
+    }
     return diagnostics;
   }
 
   /**
-   * Detect blocking operations in async contexts
-   * Requirement 4.2
-   * 
-   * @param lines - Lines of code
-   * @param languageId - Programming language
-   * @returns Array of diagnostics
+   * Report values rebuilt on every render of a React function component.
    */
-  private detectBlockingOperations(lines: string[], languageId: string): vscode.Diagnostic[] {
-    const diagnostics: vscode.Diagnostic[] = [];
-    const blockingPatterns = this.getBlockingPatterns(languageId);
-    
-    // Track if we're in an async function
-    let inAsyncFunction = false;
-    let asyncFunctionStart = -1;
-    
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const trimmedLine = line.trim();
-      
-      // Skip comments
-      if (this.isCommentOrEmpty(trimmedLine, languageId)) {
-        continue;
-      }
-      
-      // Check for async function start
-      if (this.isAsyncFunctionStart(trimmedLine, languageId)) {
-        inAsyncFunction = true;
-        asyncFunctionStart = i;
-      }
-      
-      // Check for function end (simplified - looks for closing brace at same indent level)
-      if (inAsyncFunction && trimmedLine === '}' && asyncFunctionStart >= 0) {
-        const asyncIndent = lines[asyncFunctionStart].length - lines[asyncFunctionStart].trimStart().length;
-        const currentIndent = line.length - line.trimStart().length;
-        
-        if (currentIndent === asyncIndent) {
-          inAsyncFunction = false;
-          asyncFunctionStart = -1;
-        }
-      }
-      
-      // Check for blocking operations in async context
-      if (inAsyncFunction) {
-        for (const pattern of blockingPatterns) {
-          const match = pattern.pattern.exec(trimmedLine);
-          if (match) {
-            const startChar = line.indexOf(match[0]);
-            const range = new vscode.Range(i, startChar, i, startChar + match[0].length);
-            
-            diagnostics.push(
-              this.createDiagnostic(
-                range,
-                `Blocking operation '${match[0]}' in async context. ${pattern.suggestion}`,
-                vscode.DiagnosticSeverity.Warning,
-                'blocking-operation'
-              )
-            );
-          }
-        }
-      }
+  private detectUnnecessaryRecomputations(source: SourceText): Diagnostic[] {
+    if (source.languageId !== 'javascript' && source.languageId !== 'typescript') {
+      return [];
     }
-    
-    return diagnostics;
-  }
 
-  /**
-   * Detect memory leak patterns
-   * Requirement 4.3
-   * 
-   * @param lines - Lines of code
-   * @param languageId - Programming language
-   * @returns Array of diagnostics
-   */
-  private detectMemoryLeaks(lines: string[], languageId: string): vscode.Diagnostic[] {
-    const diagnostics: vscode.Diagnostic[] = [];
-    const leakPatterns = this.getMemoryLeakPatterns(languageId);
-    
-    // Track event listeners and timers
-    const eventListeners = new Map<number, string>();
-    const timers = new Map<number, string>();
-    const fileHandles = new Map<number, string>();
-    
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const trimmedLine = line.trim();
-      
-      // Skip comments
-      if (this.isCommentOrEmpty(trimmedLine, languageId)) {
-        continue;
-      }
-      
-      // Check for memory leak patterns
-      for (const pattern of leakPatterns) {
-        const match = pattern.pattern.exec(trimmedLine);
-        if (match) {
-          const startChar = line.indexOf(match[0]);
-          const range = new vscode.Range(i, startChar, i, startChar + match[0].length);
-          
-          // Track for cleanup detection
-          if (pattern.type === 'event-listener') {
-            eventListeners.set(i, match[0]);
-          } else if (pattern.type === 'timer') {
-            timers.set(i, match[0]);
-          } else if (pattern.type === 'file-handle') {
-            fileHandles.set(i, match[0]);
-          }
-          
-          // Check if cleanup exists nearby (within 50 lines)
-          const hasCleanup = this.hasCleanupCode(
-            lines,
-            i,
-            pattern.cleanupPattern,
-            50
-          );
-          
-          if (!hasCleanup) {
-            diagnostics.push(
-              this.createDiagnostic(
-                range,
-                `Potential memory leak: ${pattern.message}. ${pattern.suggestion}`,
-                vscode.DiagnosticSeverity.Error,
-                'memory-leak'
-              )
-            );
-          }
-        }
-      }
-    }
-    
-    return diagnostics;
-  }
-
-  /**
-   * Detect inefficient string concatenation in loops
-   * Requirement 4.4
-   * 
-   * @param lines - Lines of code
-   * @param languageId - Programming language
-   * @returns Array of diagnostics
-   */
-  private detectInefficientStringOps(lines: string[], languageId: string): vscode.Diagnostic[] {
-    const diagnostics: vscode.Diagnostic[] = [];
-    const loopPatterns = this.getLoopPatterns(languageId);
-    const stringConcatPatterns = this.getStringConcatPatterns(languageId);
-    
-    // Track if we're in a loop
-    let inLoop = false;
-    let loopStart = -1;
-    let loopIndent = 0;
-    
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const trimmedLine = line.trim();
-      
-      // Skip comments
-      if (this.isCommentOrEmpty(trimmedLine, languageId)) {
-        continue;
-      }
-      
-      const indent = line.length - line.trimStart().length;
-      
-      // Check for loop start
-      for (const pattern of loopPatterns) {
-        if (pattern.test(trimmedLine)) {
-          inLoop = true;
-          loopStart = i;
-          loopIndent = indent;
-          break;
-        }
-      }
-      
-      // Check for loop end
-      if (inLoop && indent <= loopIndent && i > loopStart && trimmedLine === '}') {
-        inLoop = false;
-        loopStart = -1;
-      }
-      
-      // Check for string concatenation in loop
-      if (inLoop) {
-        for (const pattern of stringConcatPatterns) {
-          const match = pattern.exec(trimmedLine);
-          if (match) {
-            const startChar = line.indexOf(match[0]);
-            const range = new vscode.Range(i, startChar, i, startChar + match[0].length);
-            
-            const suggestion = languageId === 'javascript' || languageId === 'typescript'
-              ? 'Use array.push() and join(), or template literals'
-              : languageId === 'python'
-              ? 'Use list.append() and join(), or f-strings'
-              : languageId === 'java'
-              ? 'Use StringBuilder instead of string concatenation'
-              : 'Use efficient string building methods';
-            
-            diagnostics.push(
-              this.createDiagnostic(
-                range,
-                `Inefficient string concatenation in loop. ${suggestion}`,
-                vscode.DiagnosticSeverity.Information,
-                'inefficient-string'
-              )
-            );
-          }
-        }
-      }
-    }
-    
-    return diagnostics;
-  }
-
-  /**
-   * Detect unnecessary re-renders or re-computations
-   * Requirement 4.5
-   * 
-   * @param lines - Lines of code
-   * @param languageId - Programming language
-   * @returns Array of diagnostics
-   */
-  private detectUnnecessaryRecomputations(lines: string[], languageId: string): vscode.Diagnostic[] {
-    const diagnostics: vscode.Diagnostic[] = [];
-    
-    if (languageId !== 'javascript' && languageId !== 'typescript') {
-      return diagnostics;
-    }
-    
-    // Detect React component re-render issues
-    const recomputationPatterns = [
+    const rules = [
       {
-        pattern: /(?:const|let|var)\s+\w+\s*=\s*(?:props|state)\.\w+\.map\(/,
+        pattern: /(?:const|let|var)\s+\w+\s*=\s*(?:props|state)\.\w+\.(?:map|filter|reduce|sort)\(/g,
         message: 'Array transformation in render may cause unnecessary re-computations',
         suggestion: 'Consider using useMemo() to memoize the result'
       },
       {
-        pattern: /(?:const|let|var)\s+\w+\s*=\s*\{[^}]*\}/,
+        pattern: /(?:const|let|var)\s+\w+\s*=\s*\{[^}]*\}/g,
         message: 'Object literal in render creates new reference on every render',
         suggestion: 'Consider moving object outside component or using useMemo()'
       },
       {
-        pattern: /(?:const|let|var)\s+\w+\s*=\s*\[[^\]]*\]/,
+        pattern: /(?:const|let|var)\s+\w+\s*=\s*\[[^\]]*\]/g,
         message: 'Array literal in render creates new reference on every render',
         suggestion: 'Consider moving array outside component or using useMemo()'
       },
       {
-        pattern: /(?:const|let|var)\s+\w+\s*=\s*\([^)]*\)\s*=>/,
+        pattern: /(?:const|let|var)\s+\w+\s*=\s*(?:async\s*)?\([^)]*\)\s*=>/g,
         message: 'Function created in render may cause child re-renders',
         suggestion: 'Consider using useCallback() to memoize the function'
       }
     ];
-    
-    // Track if we're in a React component render
-    let inRenderFunction = false;
-    let renderStart = -1;
-    
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const trimmedLine = line.trim();
-      
-      // Skip comments
-      if (this.isCommentOrEmpty(trimmedLine, languageId)) {
+
+    const diagnostics: Diagnostic[] = [];
+    // Component names start with a capital letter; that is how JSX tells them from HTML tags.
+    const components = /\bfunction\s+[A-Z]\w*\s*\(|\bconst\s+[A-Z]\w*\s*(?::[^=]+)?=\s*(?=\(|\w+\s*=>)|\brender\s*\(\s*\)\s*(?=\{)/g;
+    for (const component of source.bare.matchAll(components)) {
+      const body = source.bodyStart(component.index);
+      if (body === undefined) {
         continue;
       }
-      
-      // Detect React component or render function
-      if (
-        /function\s+\w+\s*\([^)]*\)\s*\{/.test(trimmedLine) ||
-        /const\s+\w+\s*[:=]\s*\([^)]*\)\s*=>/.test(trimmedLine) ||
-        /render\s*\(\s*\)\s*\{/.test(trimmedLine)
-      ) {
-        // Check if it returns JSX (simplified check)
-        const nextFewLines = lines.slice(i, Math.min(i + 10, lines.length)).join('\n');
-        if (/return\s*\(?\s*</.test(nextFewLines)) {
-          inRenderFunction = true;
-          renderStart = i;
-        }
+      const end = source.closing(body);
+      if (!/\breturn\s*\(?\s*</.test(source.bare.slice(body, end))) {
+        continue;
       }
-      
-      // Check for function end
-      if (inRenderFunction && trimmedLine === '}' && renderStart >= 0) {
-        const renderIndent = lines[renderStart].length - lines[renderStart].trimStart().length;
-        const currentIndent = line.length - line.trimStart().length;
-        
-        if (currentIndent === renderIndent) {
-          inRenderFunction = false;
-          renderStart = -1;
-        }
-      }
-      
-      // Check for re-computation patterns in render
-      if (inRenderFunction) {
-        for (const pattern of recomputationPatterns) {
-          const match = pattern.pattern.exec(trimmedLine);
-          if (match) {
-            const startChar = line.indexOf(match[0]);
-            const range = new vscode.Range(i, startChar, i, startChar + match[0].length);
-            
-            diagnostics.push(
-              this.createDiagnostic(
-                range,
-                `${pattern.message}. ${pattern.suggestion}`,
-                vscode.DiagnosticSeverity.Information,
-                'unnecessary-recomputation'
-              )
-            );
+      for (const { pattern, message, suggestion } of rules) {
+        for (const match of source.bare.slice(body, end).matchAll(pattern)) {
+          const start = body + match.index;
+          // Only statements of the component itself run on every render, not those in nested callbacks.
+          if (this.depthBetween(source.bare, body, start) === 1) {
+            diagnostics.push(this.createDiagnostic(
+              source.range(start, start + match[0].length),
+              `${message}. ${suggestion}`,
+              DiagnosticSeverity.Information,
+              'unnecessary-recomputation'
+            ));
           }
         }
       }
     }
-    
     return diagnostics;
   }
 
-  /**
-   * Get loop patterns for a language
-   */
-  private getLoopPatterns(languageId: string): RegExp[] {
-    const patterns: RegExp[] = [];
-    
-    if (languageId === 'javascript' || languageId === 'typescript') {
-      patterns.push(
-        /\bfor\s*\(/,
-        /\bwhile\s*\(/,
-        /\bdo\s*\{/,
-        /\.forEach\s*\(/,
-        /\.map\s*\(/,
-        /\.filter\s*\(/
-      );
-    } else if (languageId === 'python') {
-      patterns.push(
-        /\bfor\s+\w+\s+in\s+/,
-        /\bwhile\s+/
-      );
-    } else if (languageId === 'java') {
-      patterns.push(
-        /\bfor\s*\(/,
-        /\bwhile\s*\(/,
-        /\bdo\s*\{/
-      );
-    }
-    
-    return patterns;
-  }
-
-  /**
-   * Get blocking operation patterns for a language
-   */
-  private getBlockingPatterns(languageId: string): Array<{ pattern: RegExp; suggestion: string }> {
-    const patterns: Array<{ pattern: RegExp; suggestion: string }> = [];
-    
-    if (languageId === 'javascript' || languageId === 'typescript') {
-      patterns.push(
-        {
-          pattern: /fs\.readFileSync\(/,
-          suggestion: 'Use fs.readFile() or fs.promises.readFile() instead'
-        },
-        {
-          pattern: /fs\.writeFileSync\(/,
-          suggestion: 'Use fs.writeFile() or fs.promises.writeFile() instead'
-        },
-        {
-          pattern: /fs\.existsSync\(/,
-          suggestion: 'Use fs.promises.access() instead'
-        },
-        {
-          pattern: /child_process\.execSync\(/,
-          suggestion: 'Use child_process.exec() with promises instead'
-        },
-        {
-          pattern: /child_process\.spawnSync\(/,
-          suggestion: 'Use child_process.spawn() instead'
-        }
-      );
-    } else if (languageId === 'python') {
-      patterns.push(
-        {
-          pattern: /time\.sleep\(/,
-          suggestion: 'Use asyncio.sleep() in async functions'
-        },
-        {
-          pattern: /requests\.get\(/,
-          suggestion: 'Use aiohttp or httpx for async HTTP requests'
-        },
-        {
-          pattern: /requests\.post\(/,
-          suggestion: 'Use aiohttp or httpx for async HTTP requests'
-        }
-      );
-    }
-    
-    return patterns;
-  }
-
-  /**
-   * Get memory leak patterns for a language
-   */
-  private getMemoryLeakPatterns(languageId: string): Array<{
-    type: string;
-    pattern: RegExp;
-    cleanupPattern?: RegExp;
-    message: string;
-    suggestion: string;
-  }> {
-    const patterns: Array<{
-      type: string;
-      pattern: RegExp;
-      cleanupPattern?: RegExp;
-      message: string;
-      suggestion: string;
-    }> = [];
-    
-    if (languageId === 'javascript' || languageId === 'typescript') {
-      patterns.push(
-        {
-          type: 'event-listener',
-          pattern: /\.addEventListener\(/,
-          cleanupPattern: /\.removeEventListener\(/,
-          message: 'Event listener without cleanup',
-          suggestion: 'Add removeEventListener in cleanup/unmount'
-        },
-        {
-          type: 'timer',
-          pattern: /setInterval\(/,
-          cleanupPattern: /clearInterval\(/,
-          message: 'setInterval without clearInterval',
-          suggestion: 'Store interval ID and call clearInterval in cleanup'
-        },
-        {
-          type: 'timer',
-          pattern: /setTimeout\(/,
-          cleanupPattern: /clearTimeout\(/,
-          message: 'setTimeout without clearTimeout',
-          suggestion: 'Store timeout ID and call clearTimeout in cleanup if needed'
-        },
-        {
-          type: 'file-handle',
-          pattern: /fs\.(?:createReadStream|createWriteStream)\(/,
-          cleanupPattern: /\.close\(/,
-          message: 'File stream without close',
-          suggestion: 'Call .close() or use stream.pipeline() for automatic cleanup'
-        }
-      );
-    } else if (languageId === 'python') {
-      patterns.push(
-        {
-          type: 'file-handle',
-          pattern: /open\(/,
-          cleanupPattern: /\.close\(/,
-          message: 'File opened without close',
-          suggestion: 'Use "with open(...)" context manager for automatic cleanup'
-        }
-      );
-    } else if (languageId === 'java') {
-      patterns.push(
-        {
-          type: 'file-handle',
-          pattern: /new\s+(?:FileInputStream|FileOutputStream|BufferedReader|BufferedWriter)\(/,
-          cleanupPattern: /\.close\(/,
-          message: 'Resource opened without close',
-          suggestion: 'Use try-with-resources for automatic cleanup'
-        }
-      );
-    }
-    
-    return patterns;
-  }
-
-  /**
-   * Get string concatenation patterns for a language
-   */
-  private getStringConcatPatterns(languageId: string): RegExp[] {
-    const patterns: RegExp[] = [];
-    
-    if (languageId === 'javascript' || languageId === 'typescript') {
-      patterns.push(
-        /\w+\s*\+=\s*['"`]/,
-        /\w+\s*=\s*\w+\s*\+\s*['"`]/
-      );
-    } else if (languageId === 'python') {
-      patterns.push(
-        /\w+\s*\+=\s*['"`]/,
-        /\w+\s*=\s*\w+\s*\+\s*['"`]/
-      );
-    } else if (languageId === 'java') {
-      patterns.push(
-        /\w+\s*\+=\s*"/,
-        /\w+\s*=\s*\w+\s*\+\s*"/
-      );
-    }
-    
-    return patterns;
-  }
-
-  /**
-   * Check if a line is a comment or empty
-   */
-  private isCommentOrEmpty(line: string, languageId: string): boolean {
-    if (line.length === 0) {
-      return true;
-    }
-    
-    if (languageId === 'javascript' || languageId === 'typescript' || languageId === 'java') {
-      return line.startsWith('//') || line.startsWith('/*') || line.startsWith('*');
-    } else if (languageId === 'python') {
-      return line.startsWith('#');
-    }
-    
-    return false;
-  }
-
-  /**
-   * Check if a line starts an async function
-   */
-  private isAsyncFunctionStart(line: string, languageId: string): boolean {
-    if (languageId === 'javascript' || languageId === 'typescript') {
-      return /\basync\s+(?:function|\w+\s*\(|\([^)]*\)\s*=>)/.test(line);
-    } else if (languageId === 'python') {
-      return /\basync\s+def\s+/.test(line);
-    }
-    
-    return false;
-  }
-
-  /**
-   * Check if cleanup code exists nearby
-   */
-  private hasCleanupCode(
-    lines: string[],
-    startLine: number,
-    cleanupPattern: RegExp | undefined,
-    searchRange: number
-  ): boolean {
-    if (!cleanupPattern) {
-      return false;
-    }
-    
-    const endLine = Math.min(startLine + searchRange, lines.length);
-    
-    for (let i = startLine; i < endLine; i++) {
-      if (cleanupPattern.test(lines[i])) {
-        return true;
+  private depthBetween(text: string, from: number, to: number): number {
+    let depth = 0;
+    for (let i = from; i < to; i++) {
+      if (text[i] === '{') {
+        depth++;
+      } else if (text[i] === '}') {
+        depth--;
       }
     }
-    
-    return false;
+    return depth;
+  }
+
+  private getBlockingPatterns(languageId: string): Array<{ pattern: RegExp; suggestion: string }> {
+    if (languageId === 'python') {
+      return [
+        { pattern: /\btime\.sleep\(/g, suggestion: 'Use asyncio.sleep() in async functions' },
+        {
+          pattern: /\brequests\.(?:get|post|put|patch|delete|head|request)\(/g,
+          suggestion: 'Use aiohttp or httpx for async HTTP requests'
+        }
+      ];
+    }
+    return [
+      {
+        pattern: /(?<![\w$.])(?:fs\.)?(?:read|write|append|copy)FileSync\(/g,
+        suggestion: 'Use the fs.promises version instead'
+      },
+      { pattern: /(?<![\w$.])(?:fs\.)?existsSync\(/g, suggestion: 'Use fs.promises.access() instead' },
+      {
+        pattern: /(?<![\w$.])(?:(?:child_process|cp)\.)?(?:execSync|execFileSync|spawnSync)\(/g,
+        suggestion: 'Use the asynchronous child_process version instead'
+      }
+    ];
+  }
+
+  private getMemoryLeakPatterns(languageId: string): LeakRule[] {
+    if (languageId === 'python') {
+      return [{
+        pattern: /(?<![\w.])open\(/g,
+        cleanupPattern: /\.close\(/,
+        // A file that is returned is the caller's to close.
+        releasedBy: /\b(?:with|return)\b/,
+        message: 'File opened without close',
+        suggestion: 'Use "with open(...)" context manager for automatic cleanup'
+      }];
+    }
+    if (languageId === 'java') {
+      return [{
+        pattern: /\bnew\s+(?:FileInputStream|FileOutputStream|FileReader|FileWriter)\(/g,
+        cleanupPattern: /\.close\(/,
+        message: 'Resource opened without close',
+        suggestion: 'Use try-with-resources for automatic cleanup'
+      }];
+    }
+    return [
+      {
+        pattern: /\.addEventListener\(/g,
+        cleanupPattern: /\.removeEventListener\(|\.abort\(/,
+        releasedBy: /\bonce\s*:\s*true|\bsignal\b/,
+        message: 'Event listener without cleanup',
+        suggestion: 'Add removeEventListener in cleanup/unmount'
+      },
+      {
+        pattern: /(?<![\w$])setInterval\(/g,
+        cleanupPattern: /\bclearInterval\(/,
+        message: 'setInterval without clearInterval',
+        suggestion: 'Store interval ID and call clearInterval in cleanup'
+      },
+      {
+        // Read streams and one-shot timers release themselves, so only write streams are checked.
+        pattern: /\bcreateWriteStream\(/g,
+        cleanupPattern: /\.(?:end|close|destroy)\(|\bpipeline\(/,
+        releasedBy: /\.pipe\(/,
+        message: 'Write stream that is never ended',
+        suggestion: 'Call .end() or use stream.pipeline() for automatic cleanup'
+      }
+    ];
   }
 }

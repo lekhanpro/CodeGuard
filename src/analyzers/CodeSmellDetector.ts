@@ -11,41 +11,27 @@
  * Requirements: 5.1, 5.2, 5.3, 5.4, 5.5
  */
 
-import * as vscode from 'vscode';
+import { Diagnostic, DiagnosticSeverity, Range } from '../types/diagnostics';
 import { BaseAnalyzer } from './Analyzer';
+import { SourceText } from './SourceText';
 import { AnalysisContext } from '../types';
 
 /**
  * Code smell type
  */
-// type CodeSmellType = 
-//   | 'long-function' 
-//   | 'high-complexity' 
-//   | 'duplicate-code' 
-//   | 'too-many-params' 
-//   | 'deep-nesting';
-
-/**
- * Function information for analysis
- */
 interface FunctionInfo {
   name: string;
+  nameRange: Range;
   startLine: number;
-  endLine: number;
   lineCount: number;
   paramCount: number;
   complexity: number;
   maxNesting: number;
+  deepestLine: number;
 }
 
-/**
- * Code block for duplicate detection
- */
-interface CodeBlock {
-  lines: string[];
-  startLine: number;
-  hash: number;
-}
+/** Words that look like a method name in `word (...) {`. */
+const CONTROL_KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'function', 'with', 'new', 'else', 'do', 'await']);
 
 /**
  * Code Smell Detector implementation
@@ -69,16 +55,16 @@ export class CodeSmellDetector extends BaseAnalyzer {
    * @param context - Analysis context
    * @returns Array of diagnostics for detected code smells
    */
-  async analyze(context: AnalysisContext): Promise<vscode.Diagnostic[]> {
+  async analyze(context: AnalysisContext): Promise<Diagnostic[]> {
     if (!this.isLanguageSupported(context.languageId)) {
       return [];
     }
 
-    const diagnostics: vscode.Diagnostic[] = [];
-    const lines = context.content.split('\n');
+    const diagnostics: Diagnostic[] = [];
+    const source = new SourceText(context.content, context.languageId);
 
     // Extract function information
-    const functions = this.extractFunctions(lines, context.languageId);
+    const functions = this.extractFunctions(source);
 
     // Detect long functions (Requirement 5.1)
     diagnostics.push(...this.detectLongFunctions(functions));
@@ -90,65 +76,49 @@ export class CodeSmellDetector extends BaseAnalyzer {
     diagnostics.push(...this.detectTooManyParameters(functions));
 
     // Detect deep nesting (Requirement 5.5)
-    diagnostics.push(...this.detectDeepNesting(functions, lines));
+    diagnostics.push(...this.detectDeepNesting(functions, source));
 
     // Detect duplicate code (Requirement 5.3)
-    diagnostics.push(...this.detectDuplicateCode(lines));
+    diagnostics.push(...this.detectDuplicateCode(source));
 
     return diagnostics;
   }
 
-  /**
-   * Extract function information from code
-   * 
-   * @param lines - Lines of code
-   * @param languageId - Programming language
-   * @returns Array of function information
-   */
-  private extractFunctions(lines: string[], languageId: string): FunctionInfo[] {
+  private extractFunctions(source: SourceText): FunctionInfo[] {
     const functions: FunctionInfo[] = [];
-    const functionPatterns = this.getFunctionPatterns(languageId);
-    
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const trimmedLine = line.trim();
-      
-      // Skip comments and empty lines
-      if (this.isCommentOrEmpty(trimmedLine, languageId)) {
+    let coveredUpTo = -1;
+
+    for (const match of source.bare.matchAll(this.getFunctionPattern(source.languageId))) {
+      const name = match.slice(1).find(group => group !== undefined)!;
+      // Functions inside a function count towards the one that contains them.
+      if (match.index < coveredUpTo || CONTROL_KEYWORDS.has(name)) {
         continue;
       }
-      
-      // Check if this line starts a function
-      for (const pattern of functionPatterns) {
-        const match = pattern.exec(trimmedLine);
-        if (match) {
-          const functionName = this.extractFunctionName(match, languageId);
-          const paramCount = this.countParameters(match, languageId);
-          const startLine = i;
-          
-          // Find function end and calculate metrics
-          const endLine = this.findFunctionEnd(lines, i, languageId);
-          const lineCount = endLine - startLine + 1;
-          const complexity = this.calculateComplexity(lines, startLine, endLine, languageId);
-          const maxNesting = this.calculateMaxNesting(lines, startLine, endLine, languageId);
-          
-          functions.push({
-            name: functionName,
-            startLine,
-            endLine,
-            lineCount,
-            paramCount,
-            complexity,
-            maxNesting
-          });
-          
-          // Skip to end of function to avoid nested function detection
-          i = endLine;
-          break;
-        }
+      const open = match.index + match[0].length - 1;
+      const body = source.isPython ? open : source.bodyStart(open);
+      if (body === undefined) {
+        continue;
       }
+
+      const nameStart = match.index + match[0].lastIndexOf(name);
+      const startLine = source.lineOf(nameStart);
+      const endLine = source.isPython ? source.blockEndLine(nameStart) : source.lineOf(source.closing(body));
+      const end = source.isPython ? source.lineStart(endLine) + source.lines[endLine].length : source.closing(body);
+      coveredUpTo = end;
+
+      const nesting = source.isPython
+        ? this.pythonNesting(source, startLine, endLine)
+        : this.braceNesting(source, body, end);
+      functions.push({
+        name,
+        nameRange: source.range(nameStart, nameStart + name.length),
+        startLine,
+        lineCount: endLine - startLine + 1,
+        paramCount: this.countParameters(source, open),
+        complexity: this.calculateComplexity(source.bare.slice(body, end), source),
+        ...nesting
+      });
     }
-    
     return functions;
   }
 
@@ -159,18 +129,18 @@ export class CodeSmellDetector extends BaseAnalyzer {
    * @param functions - Array of function information
    * @returns Array of diagnostics
    */
-  private detectLongFunctions(functions: FunctionInfo[]): vscode.Diagnostic[] {
-    const diagnostics: vscode.Diagnostic[] = [];
+  private detectLongFunctions(functions: FunctionInfo[]): Diagnostic[] {
+    const diagnostics: Diagnostic[] = [];
     
     for (const func of functions) {
       if (func.lineCount > this.FUNCTION_LENGTH_THRESHOLD) {
-        const range = new vscode.Range(func.startLine, 0, func.startLine, 100);
+        const range = func.nameRange;
         
         diagnostics.push(
           this.createDiagnostic(
             range,
             `Function '${func.name}' is ${func.lineCount} lines long (threshold: ${this.FUNCTION_LENGTH_THRESHOLD}). Consider breaking it into smaller functions.`,
-            vscode.DiagnosticSeverity.Information,
+            DiagnosticSeverity.Information,
             'long-function'
           )
         );
@@ -187,18 +157,18 @@ export class CodeSmellDetector extends BaseAnalyzer {
    * @param functions - Array of function information
    * @returns Array of diagnostics
    */
-  private detectHighComplexity(functions: FunctionInfo[]): vscode.Diagnostic[] {
-    const diagnostics: vscode.Diagnostic[] = [];
+  private detectHighComplexity(functions: FunctionInfo[]): Diagnostic[] {
+    const diagnostics: Diagnostic[] = [];
     
     for (const func of functions) {
       if (func.complexity > this.COMPLEXITY_THRESHOLD) {
-        const range = new vscode.Range(func.startLine, 0, func.startLine, 100);
+        const range = func.nameRange;
         
         diagnostics.push(
           this.createDiagnostic(
             range,
             `Function '${func.name}' has cyclomatic complexity of ${func.complexity} (threshold: ${this.COMPLEXITY_THRESHOLD}). Consider simplifying the logic.`,
-            vscode.DiagnosticSeverity.Warning,
+            DiagnosticSeverity.Warning,
             'high-complexity'
           )
         );
@@ -215,18 +185,18 @@ export class CodeSmellDetector extends BaseAnalyzer {
    * @param functions - Array of function information
    * @returns Array of diagnostics
    */
-  private detectTooManyParameters(functions: FunctionInfo[]): vscode.Diagnostic[] {
-    const diagnostics: vscode.Diagnostic[] = [];
+  private detectTooManyParameters(functions: FunctionInfo[]): Diagnostic[] {
+    const diagnostics: Diagnostic[] = [];
     
     for (const func of functions) {
       if (func.paramCount > this.PARAMETER_COUNT_THRESHOLD) {
-        const range = new vscode.Range(func.startLine, 0, func.startLine, 100);
+        const range = func.nameRange;
         
         diagnostics.push(
           this.createDiagnostic(
             range,
             `Function '${func.name}' has ${func.paramCount} parameters (threshold: ${this.PARAMETER_COUNT_THRESHOLD}). Consider using an options object.`,
-            vscode.DiagnosticSeverity.Information,
+            DiagnosticSeverity.Information,
             'too-many-params'
           )
         );
@@ -236,546 +206,146 @@ export class CodeSmellDetector extends BaseAnalyzer {
     return diagnostics;
   }
 
-  /**
-   * Detect deep nesting (>4 levels)
-   * Requirement 5.5
-   * 
-   * @param functions - Array of function information
-   * @param lines - Lines of code
-   * @returns Array of diagnostics
-   */
-  private detectDeepNesting(functions: FunctionInfo[], lines: string[]): vscode.Diagnostic[] {
-    const diagnostics: vscode.Diagnostic[] = [];
-    
-    for (const func of functions) {
-      if (func.maxNesting > this.NESTING_DEPTH_THRESHOLD) {
-        // Find the line with maximum nesting
-        const deepestLine = this.findDeepestNestingLine(
-          lines,
-          func.startLine,
-          func.endLine,
-          func.maxNesting
-        );
-        
-        const range = new vscode.Range(deepestLine, 0, deepestLine, lines[deepestLine].length);
-        
-        diagnostics.push(
-          this.createDiagnostic(
-            range,
-            `Code has nesting depth of ${func.maxNesting} (threshold: ${this.NESTING_DEPTH_THRESHOLD}). Consider extracting nested logic into separate functions.`,
-            vscode.DiagnosticSeverity.Warning,
-            'deep-nesting'
-          )
-        );
-      }
-    }
-    
-    return diagnostics;
+  private detectDeepNesting(functions: FunctionInfo[], source: SourceText): Diagnostic[] {
+    return functions
+      .filter(func => func.maxNesting > this.NESTING_DEPTH_THRESHOLD)
+      .map(func => this.createDiagnostic(
+        new Range(
+          func.deepestLine,
+          source.indentOf(func.deepestLine),
+          func.deepestLine,
+          source.lines[func.deepestLine].trimEnd().length
+        ),
+        `Code has nesting depth of ${func.maxNesting} (threshold: ${this.NESTING_DEPTH_THRESHOLD}). Consider extracting nested logic into separate functions.`,
+        DiagnosticSeverity.Warning,
+        'deep-nesting'
+      ));
   }
 
   /**
-   * Detect duplicate code blocks (>6 lines) using Rabin-Karp rolling hash
-   * Requirement 5.3
-   * 
-   * @param lines - Lines of code
-   * @returns Array of diagnostics
+   * Detect repeated runs of lines, ignoring indentation, comments and lines without any words.
+   * Each repeated run is reported once, however long it is.
    */
-  private detectDuplicateCode(lines: string[]): vscode.Diagnostic[] {
-    const diagnostics: vscode.Diagnostic[] = [];
-    const blockSize = this.DUPLICATE_LINES_THRESHOLD;
-    
-    // Skip if file is too small
-    if (lines.length < blockSize) {
-      return diagnostics;
-    }
-    
-    // Normalize lines (remove whitespace and comments for comparison)
-    const normalizedLines = lines.map(line => this.normalizeLine(line));
-    
-    // Build blocks with rolling hash
-    const blocks = new Map<number, CodeBlock[]>();
-    
-    for (let i = 0; i <= normalizedLines.length - blockSize; i++) {
-      const blockLines = normalizedLines.slice(i, i + blockSize);
-      
-      // Skip blocks that are mostly empty or comments
-      const nonEmptyCount = blockLines.filter(line => line.length > 0).length;
-      if (nonEmptyCount < blockSize / 2) {
-        continue;
-      }
-      
-      const hash = this.rabinKarpHash(blockLines);
-      
-      if (!blocks.has(hash)) {
-        blocks.set(hash, []);
-      }
-      
-      blocks.get(hash)!.push({
-        lines: blockLines,
-        startLine: i,
-        hash
-      });
-    }
-    
-    // Find duplicates
-    const reported = new Set<number>();
-    
-    for (const [_hash, blockList] of blocks.entries()) {
-      if (blockList.length > 1) {
-        // Verify actual duplicates (hash collision check)
-        for (let i = 0; i < blockList.length; i++) {
-          for (let j = i + 1; j < blockList.length; j++) {
-            const block1 = blockList[i];
-            const block2 = blockList[j];
-            
-            // Check if blocks are actually identical
-            if (this.areBlocksIdentical(block1.lines, block2.lines)) {
-              // Report both blocks if not already reported
-              if (!reported.has(block1.startLine)) {
-                const range = new vscode.Range(
-                  block1.startLine,
-                  0,
-                  block1.startLine + blockSize - 1,
-                  lines[block1.startLine + blockSize - 1].length
-                );
-                
-                diagnostics.push(
-                  this.createDiagnostic(
-                    range,
-                    `Duplicate code block detected (${blockSize}+ lines). Consider extracting into a reusable function.`,
-                    vscode.DiagnosticSeverity.Information,
-                    'duplicate-code'
-                  )
-                );
-                
-                reported.add(block1.startLine);
-              }
-              
-              if (!reported.has(block2.startLine)) {
-                const range = new vscode.Range(
-                  block2.startLine,
-                  0,
-                  block2.startLine + blockSize - 1,
-                  lines[block2.startLine + blockSize - 1].length
-                );
-                
-                diagnostics.push(
-                  this.createDiagnostic(
-                    range,
-                    `Duplicate code block detected (${blockSize}+ lines). Consider extracting into a reusable function.`,
-                    vscode.DiagnosticSeverity.Information,
-                    'duplicate-code'
-                  )
-                );
-                
-                reported.add(block2.startLine);
-              }
-            }
-          }
-        }
-      }
-    }
-    
-    return diagnostics;
-  }
+  private detectDuplicateCode(source: SourceText): Diagnostic[] {
+    const size = this.DUPLICATE_LINES_THRESHOLD + 1;
+    const lines = source.lines
+      .map((text, line) => ({ text: text.trim(), line }))
+      .filter(({ text }) => /\w/.test(text));
 
-  /**
-   * Calculate Rabin-Karp rolling hash for a block of lines
-   * 
-   * @param lines - Array of normalized lines
-   * @returns Hash value
-   */
-  private rabinKarpHash(lines: string[]): number {
-    const prime = 31;
-    const mod = 1e9 + 9;
-    let hash = 0;
-    let power = 1;
-    
-    for (const line of lines) {
-      for (let i = 0; i < line.length; i++) {
-        hash = (hash + line.charCodeAt(i) * power) % mod;
-        power = (power * prime) % mod;
-      }
-      // Add line separator to hash
-      hash = (hash + 10 * power) % mod; // 10 is newline char code
-      power = (power * prime) % mod;
-    }
-    
-    return hash;
-  }
-
-  /**
-   * Check if two code blocks are identical
-   * 
-   * @param lines1 - First block of lines
-   * @param lines2 - Second block of lines
-   * @returns true if blocks are identical
-   */
-  private areBlocksIdentical(lines1: string[], lines2: string[]): boolean {
-    if (lines1.length !== lines2.length) {
-      return false;
-    }
-    
-    for (let i = 0; i < lines1.length; i++) {
-      if (lines1[i] !== lines2[i]) {
-        return false;
-      }
-    }
-    
-    return true;
-  }
-
-  /**
-   * Normalize a line for comparison (remove leading/trailing whitespace)
-   * 
-   * @param line - Line to normalize
-   * @returns Normalized line
-   */
-  private normalizeLine(line: string): string {
-    return line.trim();
-  }
-
-  /**
-   * Calculate cyclomatic complexity for a function
-   * Complexity = number of decision points + 1
-   * 
-   * @param lines - Lines of code
-   * @param startLine - Function start line
-   * @param endLine - Function end line
-   * @param languageId - Programming language
-   * @returns Cyclomatic complexity
-   */
-  private calculateComplexity(
-    lines: string[],
-    startLine: number,
-    endLine: number,
-    languageId: string
-  ): number {
-    let complexity = 1; // Base complexity
-    
-    const decisionPatterns = this.getDecisionPatterns(languageId);
-    
-    for (let i = startLine; i <= endLine && i < lines.length; i++) {
-      const line = lines[i].trim();
-      
-      // Skip comments
-      if (this.isCommentOrEmpty(line, languageId)) {
-        continue;
-      }
-      
-      // Count decision points
-      for (const pattern of decisionPatterns) {
-        const matches = line.match(pattern);
-        if (matches) {
-          complexity += matches.length;
-        }
-      }
-    }
-    
-    return complexity;
-  }
-
-  /**
-   * Calculate maximum nesting depth for a function
-   * 
-   * @param lines - Lines of code
-   * @param startLine - Function start line
-   * @param endLine - Function end line
-   * @param languageId - Programming language
-   * @returns Maximum nesting depth
-   */
-  private calculateMaxNesting(
-    lines: string[],
-    startLine: number,
-    endLine: number,
-    languageId: string
-  ): number {
-    let maxNesting = 0;
-    let currentNesting = 0;
-    
-    for (let i = startLine; i <= endLine && i < lines.length; i++) {
-      const line = lines[i].trim();
-      
-      // Skip comments
-      if (this.isCommentOrEmpty(line, languageId)) {
-        continue;
-      }
-      
-      // Count opening braces/blocks
-      const opens = (line.match(/\{/g) || []).length;
-      const closes = (line.match(/\}/g) || []).length;
-      
-      // For Python, track indentation changes
-      if (languageId === 'python') {
-        const indent = lines[i].length - lines[i].trimStart().length;
-        const prevIndent = i > startLine 
-          ? lines[i - 1].length - lines[i - 1].trimStart().length 
-          : 0;
-        
-        if (indent > prevIndent) {
-          currentNesting++;
-        } else if (indent < prevIndent) {
-          const indentDiff = Math.floor((prevIndent - indent) / 4); // Assuming 4-space indent
-          currentNesting = Math.max(0, currentNesting - indentDiff);
-        }
+    const windows = new Map<string, number[]>();
+    for (let i = 0; i + size <= lines.length; i++) {
+      const key = lines.slice(i, i + size).map(({ text }) => text).join('\n');
+      const positions = windows.get(key);
+      if (positions) {
+        positions.push(i);
       } else {
-        currentNesting += opens;
-        currentNesting -= closes;
+        windows.set(key, [i]);
       }
-      
-      maxNesting = Math.max(maxNesting, currentNesting);
     }
-    
-    return maxNesting;
-  }
 
-  /**
-   * Find the line with deepest nesting in a function
-   * 
-   * @param lines - Lines of code
-   * @param startLine - Function start line
-   * @param endLine - Function end line
-   * @param targetDepth - Target nesting depth to find
-   * @returns Line number with deepest nesting
-   */
-  private findDeepestNestingLine(
-    lines: string[],
-    startLine: number,
-    endLine: number,
-    targetDepth: number
-  ): number {
-    let currentNesting = 0;
-    let deepestLine = startLine;
-    
-    for (let i = startLine; i <= endLine && i < lines.length; i++) {
-      const line = lines[i].trim();
-      
-      if (line.length === 0) {
-        continue;
-      }
-      
-      const opens = (line.match(/\{/g) || []).length;
-      const closes = (line.match(/\}/g) || []).length;
-      
-      currentNesting += opens;
-      
-      if (currentNesting >= targetDepth) {
-        deepestLine = i;
-        break;
-      }
-      
-      currentNesting -= closes;
-    }
-    
-    return deepestLine;
-  }
-
-  /**
-   * Find the end line of a function
-   * 
-   * @param lines - Lines of code
-   * @param startLine - Function start line
-   * @param languageId - Programming language
-   * @returns End line number
-   */
-  private findFunctionEnd(lines: string[], startLine: number, languageId: string): number {
-    if (languageId === 'python') {
-      return this.findPythonFunctionEnd(lines, startLine);
-    }
-    
-    // For brace-based languages
-    let braceCount = 0;
-    let foundFirstBrace = false;
-    
-    for (let i = startLine; i < lines.length; i++) {
-      const line = lines[i];
-      
-      for (const char of line) {
-        if (char === '{') {
-          braceCount++;
-          foundFirstBrace = true;
-        } else if (char === '}') {
-          braceCount--;
-          
-          if (foundFirstBrace && braceCount === 0) {
-            return i;
-          }
+    const repeated = new Set<number>();
+    for (const positions of windows.values()) {
+      const last = positions[positions.length - 1];
+      for (const position of positions) {
+        // Overlapping windows are one run of equal lines, not a copied block.
+        if (last - position >= size || position - positions[0] >= size) {
+          repeated.add(position);
         }
       }
     }
-    
-    // If no closing brace found, return last line
-    return lines.length - 1;
+
+    const diagnostics: Diagnostic[] = [];
+    const starts = [...repeated].sort((a, b) => a - b);
+    for (let i = 0; i < starts.length; i++) {
+      const first = starts[i];
+      while (i + 1 < starts.length && starts[i + 1] === starts[i] + 1) {
+        i++;
+      }
+      const startLine = lines[first].line;
+      const endLine = lines[starts[i] + size - 1].line;
+      diagnostics.push(this.createDiagnostic(
+        new Range(startLine, 0, endLine, source.lines[endLine].trimEnd().length),
+        `Duplicate code block detected (${endLine - startLine + 1} lines). Consider extracting into a reusable function.`,
+        DiagnosticSeverity.Information,
+        'duplicate-code'
+      ));
+    }
+    return diagnostics;
   }
 
-  /**
-   * Find the end of a Python function (based on indentation)
-   * 
-   * @param lines - Lines of code
-   * @param startLine - Function start line
-   * @returns End line number
-   */
-  private findPythonFunctionEnd(lines: string[], startLine: number): number {
-    const functionIndent = lines[startLine].length - lines[startLine].trimStart().length;
-    
-    for (let i = startLine + 1; i < lines.length; i++) {
-      const line = lines[i];
-      const trimmedLine = line.trim();
-      
-      // Skip empty lines and comments
-      if (trimmedLine.length === 0 || trimmedLine.startsWith('#')) {
+  private calculateComplexity(body: string, source: SourceText): number {
+    const decisions = source.isPython
+      ? /\b(?:if|elif|for|while|except|and|or)\b/g
+      // `?` counts for conditional expressions, not for `?.`, `??` or optional `name?: type`.
+      : /\b(?:if|for|while|catch)\s*\(|\bcase\b|&&|\|\||(?<!\?)\?(?![?.:,)])/g;
+    return 1 + (body.match(decisions) ?? []).length;
+  }
+
+  /** Depth of control blocks inside a function; the function body itself is level 0. */
+  private braceNesting(source: SourceText, body: number, end: number): { maxNesting: number; deepestLine: number } {
+    const { bare } = source;
+    const isBlock: boolean[] = [];
+    let depth = 0;
+    let maxNesting = 0;
+    let deepestLine = source.lineOf(body);
+    for (let i = body + 1; i < end; i++) {
+      if (bare[i] === '{') {
+        // Object literals and template interpolations are not nesting.
+        const block = /(?:\)|=>|\b(?:else|do|try|finally))\s*$/.test(bare.slice(Math.max(0, i - 40), i));
+        isBlock.push(block);
+        if (block && ++depth > maxNesting) {
+          maxNesting = depth;
+          deepestLine = source.lineOf(i);
+        }
+      } else if (bare[i] === '}' && isBlock.pop()) {
+        depth--;
+      }
+    }
+    return { maxNesting, deepestLine };
+  }
+
+  private pythonNesting(source: SourceText, startLine: number, endLine: number): { maxNesting: number; deepestLine: number } {
+    const blocks: number[] = [];
+    let maxNesting = 0;
+    let deepestLine = startLine;
+    for (let line = startLine + 1; line <= endLine; line++) {
+      const text = source.bareLines[line];
+      if (text.trim() === '') {
         continue;
       }
-      
-      const currentIndent = line.length - line.trimStart().length;
-      
-      // If we find a line at the same or lower indentation, function has ended
-      if (currentIndent <= functionIndent) {
-        return i - 1;
+      const indent = source.indentOf(line);
+      while (blocks.length > 0 && blocks[blocks.length - 1] >= indent) {
+        blocks.pop();
+      }
+      if (/^\s*(?:async\s+)?(?:if|elif|else|for|while|try|except|finally|with|def|match|case)\b.*(?::|[([,\\])\s*$/.test(text)) {
+        blocks.push(indent);
+        if (blocks.length > maxNesting) {
+          maxNesting = blocks.length;
+          deepestLine = line;
+        }
       }
     }
-    
-    // Function goes to end of file
-    return lines.length - 1;
+    return { maxNesting, deepestLine };
   }
 
-  /**
-   * Get function patterns for a language
-   * 
-   * @param languageId - Programming language
-   * @returns Array of regex patterns for function declarations
-   */
-  private getFunctionPatterns(languageId: string): RegExp[] {
-    const patterns: RegExp[] = [];
-    
-    if (languageId === 'javascript' || languageId === 'typescript') {
-      patterns.push(
-        // function declaration: function name(params) {
-        /function\s+(\w+)\s*\(([^)]*)\)/,
-        // arrow function: const name = (params) => {
-        /(?:const|let|var)\s+(\w+)\s*=\s*\(([^)]*)\)\s*=>/,
-        // arrow function with async: const name = async (params) => {
-        /(?:const|let|var)\s+(\w+)\s*=\s*async\s*\(([^)]*)\)\s*=>/,
-        // method: name(params) {
-        /(\w+)\s*\(([^)]*)\)\s*\{/,
-        // async function: async function name(params) {
-        /async\s+function\s+(\w+)\s*\(([^)]*)\)/
-      );
-    } else if (languageId === 'python') {
-      patterns.push(
-        // def name(params):
-        /def\s+(\w+)\s*\(([^)]*)\)/,
-        // async def name(params):
-        /async\s+def\s+(\w+)\s*\(([^)]*)\)/
-      );
-    } else if (languageId === 'java') {
-      patterns.push(
-        // public/private/protected returnType name(params) {
-        /(?:public|private|protected|static|\s)+\s+\w+\s+(\w+)\s*\(([^)]*)\)/
-      );
-    }
-    
-    return patterns;
+  private countParameters(source: SourceText, open: number): number {
+    const parameters = source.args(open).map(({ start, end }) => source.bare.slice(start, end).trim());
+    return parameters.filter(parameter =>
+      !(source.isPython && /^(?:self|cls|\*|\/)$/.test(parameter)) && !/^this\s*:/.test(parameter)).length;
   }
 
-  /**
-   * Extract function name from regex match
-   * 
-   * @param match - Regex match result
-   * @param languageId - Programming language
-   * @returns Function name
-   */
-  private extractFunctionName(match: RegExpMatchArray, _languageId: string): string {
-    // Function name is typically in capture group 1
-    return match[1] || 'anonymous';
-  }
-
-  /**
-   * Count parameters from regex match
-   * 
-   * @param match - Regex match result
-   * @param languageId - Programming language
-   * @returns Parameter count
-   */
-  private countParameters(match: RegExpMatchArray, _languageId: string): number {
-    // Parameters are typically in capture group 2
-    const paramsString = match[2] || '';
-    
-    if (paramsString.trim().length === 0) {
-      return 0;
+  /** Matches up to and including the `(` of a function's parameter list, capturing its name. */
+  private getFunctionPattern(languageId: string): RegExp {
+    if (languageId === 'python') {
+      return /\bdef\s+(\w+)\s*\(/g;
     }
-    
-    // Split by comma and count
-    const params = paramsString.split(',').map(p => p.trim()).filter(p => p.length > 0);
-    return params.length;
-  }
-
-  /**
-   * Get decision point patterns for complexity calculation
-   * 
-   * @param languageId - Programming language
-   * @returns Array of regex patterns for decision points
-   */
-  private getDecisionPatterns(languageId: string): RegExp[] {
-    const patterns: RegExp[] = [];
-    
-    if (languageId === 'javascript' || languageId === 'typescript') {
-      patterns.push(
-        /\bif\s*\(/g,
-        /\belse\s+if\s*\(/g,
-        /\bfor\s*\(/g,
-        /\bwhile\s*\(/g,
-        /\bcase\s+/g,
-        /\bcatch\s*\(/g,
-        /\?\s*.*\s*:/g,  // ternary operator
-        /&&/g,
-        /\|\|/g
-      );
-    } else if (languageId === 'python') {
-      patterns.push(
-        /\bif\s+/g,
-        /\belif\s+/g,
-        /\bfor\s+/g,
-        /\bwhile\s+/g,
-        /\bexcept\s*:/g,
-        /\band\b/g,
-        /\bor\b/g
-      );
-    } else if (languageId === 'java') {
-      patterns.push(
-        /\bif\s*\(/g,
-        /\belse\s+if\s*\(/g,
-        /\bfor\s*\(/g,
-        /\bwhile\s*\(/g,
-        /\bcase\s+/g,
-        /\bcatch\s*\(/g,
-        /\?\s*.*\s*:/g,  // ternary operator
-        /&&/g,
-        /\|\|/g
-      );
+    if (languageId === 'java') {
+      return /\b(?:public|private|protected|static|final|abstract|synchronized)\s+(?:[\w<>[\],.?]+\s+){0,6}(\w+)\s*\(/g;
     }
-    
-    return patterns;
-  }
-
-  /**
-   * Check if a line is a comment or empty
-   * 
-   * @param line - Line to check
-   * @param languageId - Programming language
-   * @returns true if line is comment or empty
-   */
-  private isCommentOrEmpty(line: string, languageId: string): boolean {
-    if (line.length === 0) {
-      return true;
-    }
-    
-    if (languageId === 'javascript' || languageId === 'typescript' || languageId === 'java') {
-      return line.startsWith('//') || line.startsWith('/*') || line.startsWith('*');
-    } else if (languageId === 'python') {
-      return line.startsWith('#');
-    }
-    
-    return false;
+    return new RegExp([
+      /\bfunction\s*\*?\s*([\w$]+)\s*(?:<[^>()]*>)?\s*\(/,
+      /\b(?:const|let|var)\s+([\w$]+)\s*(?::[^=;\n]+)?=\s*(?:async\s*)?(?:function\s*\*?\s*)?(?:<[^>()]*>)?\((?=[^;]*?(?:=>|\)\s*(?::[^{;]*)?\{))/,
+      /^[ \t]*(?:(?:public|private|protected|static|async|override|readonly|get|set)\s+)*\*?([\w$#]+)\s*(?:<[^>()\n]*>)?\((?=[^;]*?\)\s*(?::[^;=]*)?\{)/
+    ].map(pattern => pattern.source).join('|'), 'gm');
   }
 }

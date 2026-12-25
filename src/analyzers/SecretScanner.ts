@@ -8,7 +8,7 @@
  * Requirements: 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 15.2
  */
 
-import * as vscode from 'vscode';
+import { Diagnostic, DiagnosticSeverity, Range } from '../types/diagnostics';
 import { BaseAnalyzer } from './Analyzer';
 import { AnalysisContext } from '../types';
 
@@ -20,9 +20,37 @@ interface SecretPattern {
   name: string;
   pattern: RegExp;
   minEntropy: number;
-  severity: vscode.DiagnosticSeverity;
-  examples: string[];
-  description: string;
+  severity: DiagnosticSeverity;
+}
+
+const PLACEHOLDERS = [
+  /^(?:test|example|sample|demo|fake|mock|dummy|placeholder|replace|change|update|insert|xxx)/i,
+  /^(?:your[-_ ]?|(?:my|the|some)[-_ ])(?:own[-_ ]?)?(?:api|key|token|secret|password)/i,
+  /^(?:sk|pk|rk)_test/i,
+  /(?:api|secret|your)[-_]?key[-_]?here/i,
+  /your[-_](?:api|secret)[-_]key/i,
+  /\[REDACTED/i,
+  /^(?:password|passwd|secret|admin|letmein|qwerty)[\d!]*$/i
+];
+
+/** Rules that rely on the variable name, where the value needs closer checking. */
+const GENERIC_RULES = new Set(['generic-api-key', 'generic-secret', 'password-assignment', 'oauth-token', 'connection-string']);
+
+interface SecretMatch {
+  line: number;
+  start: number;
+  end: number;
+  value: string;
+  pattern: SecretPattern;
+}
+
+export const REDACTED = '[REDACTED]';
+
+/** `name = "`, `name: "`, `"name": "`, `name: string = "` and `name := "`. */
+const ASSIGN = `["'\\]]*\\s*(?::\\s*[\\w |]{1,30}=|:=|[=:])\\s*["'\`]`;
+
+function assignment(name: string, value: string): RegExp {
+  return new RegExp(`(?:${name})${ASSIGN}(${value})["'\`]`, 'gi');
 }
 
 /**
@@ -48,71 +76,52 @@ export class SecretScanner extends BaseAnalyzer {
    * @param context - Analysis context
    * @returns Array of diagnostics for detected secrets
    */
-  async analyze(context: AnalysisContext): Promise<vscode.Diagnostic[]> {
+  async analyze(context: AnalysisContext): Promise<Diagnostic[]> {
     if (!this.isLanguageSupported(context.languageId)) {
       return [];
     }
 
-    const diagnostics: vscode.Diagnostic[] = [];
-    const lines = context.content.split('\n');
-
-    // Scan each pattern
-    for (const pattern of this.secretPatterns) {
-      const patternDiagnostics = this.scanPattern(
-        pattern,
-        lines,
-        context.content
-      );
-      diagnostics.push(...patternDiagnostics);
-    }
-
-    return diagnostics;
+    // Comments are scanned too: a secret in a comment is just as exposed.
+    return this.findSecrets(context.content).map(({ line, start, end, pattern }) =>
+      this.createDiagnostic(
+        new Range(line, start, line, end),
+        `Potential ${pattern.name} detected. Avoid hardcoding secrets in source code.`,
+        pattern.severity,
+        pattern.id
+      ));
   }
 
-  /**
-   * Scan for a specific secret pattern
-   * 
-   * @param pattern - Secret pattern to scan for
-   * @param lines - Lines of code
-   * @param content - Full content for context
-   * @returns Array of diagnostics
-   */
-  private scanPattern(
-    pattern: SecretPattern,
-    lines: string[],
-    _content: string
-  ): vscode.Diagnostic[] {
-    const diagnostics: vscode.Diagnostic[] = [];
+  /** Replace every detected secret value, keeping line numbers, so that code can be sent elsewhere. */
+  redact(content: string): string {
+    const lines = content
+      .replace(/-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*-----|$)/g,
+        key => key.replace(/[^\n]+/g, REDACTED))
+      .split('\n');
+    for (const { line, value } of this.findSecrets(content)) {
+      lines[line] = lines[line].split(value).join(REDACTED);
+    }
+    return lines.join('\n');
+  }
 
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      let match: RegExpExecArray | null;
-
-      // Reset regex state
-      pattern.pattern.lastIndex = 0;
-
-      while ((match = pattern.pattern.exec(line)) !== null) {
-        const matchedValue = match[1] || match[0];
-        
-        // Check if this is likely a real secret using entropy analysis
-        if (this.isLikelySecret(matchedValue, pattern)) {
-          const startChar = match.index;
-          const endChar = startChar + match[0].length;
-          const range = new vscode.Range(i, startChar, i, endChar);
-          
-          diagnostics.push(
-            this.createDiagnostic(
-              range,
-              `Potential ${pattern.name} detected. Avoid hardcoding secrets in source code.`,
-              pattern.severity,
-              pattern.id
-            )
-          );
+  private findSecrets(content: string): SecretMatch[] {
+    const found: SecretMatch[] = [];
+    content.split('\n').forEach((text, line) => {
+      const onLine: SecretMatch[] = [];
+      for (const pattern of this.secretPatterns) {
+        for (const match of text.matchAll(pattern.pattern)) {
+          const value = match.slice(1).find(group => group !== undefined) ?? match[0];
+          const start = match.index;
+          const end = start + match[0].length;
+          // Patterns run from specific to generic; report each value once.
+          const known = onLine.some(other => start < other.end && end > other.start);
+          if (!known && this.isLikelySecret(value, pattern)) {
+            onLine.push({ line, start, end, value, pattern });
+          }
         }
       }
-    }
-
-    return diagnostics;
+      found.push(...onLine);
+    });
+    return found;
   }
 
   /**
@@ -169,54 +178,22 @@ export class SecretScanner extends BaseAnalyzer {
       return false;
     }
 
-    // Additional heuristics to filter false positives
-    
-    // Filter out common test/example patterns
-    const testPatterns = [
-      /^(test|example|sample|demo|fake|mock|dummy)/i,
-      /^(your|my|the)[-_]?(api|key|token|secret)/i,
-      /^(xxx|aaa|111|000)+$/i,
-      /^(placeholder|replace|change|update)/i,
-      /^(sk_test|pk_test)/i, // Stripe test keys
-    ];
-
-    for (const testPattern of testPatterns) {
-      if (testPattern.test(value)) {
-        return false;
-      }
-    }
-
-    // Filter out very short values (unless it's a specific pattern like AWS keys)
-    if (value.length < 8 && pattern.id !== 'aws-access-key') {
+    if (pattern.minEntropy > 0 && PLACEHOLDERS.some(placeholder => placeholder.test(value))) {
       return false;
     }
 
-    // Filter out values with too many repeated characters
+    // Mostly repeated characters, but long hex or numeric keys only have 10-16 to choose from.
     const uniqueChars = new Set(value).size;
-    const repetitionRatio = uniqueChars / value.length;
-    
-    if (repetitionRatio < 0.3 && value.length > 10) {
-      // More than 70% repeated characters - likely not a real secret
+    if (uniqueChars < 10 && uniqueChars / value.length < 0.3 && value.length > 10) {
       return false;
     }
 
-    // Filter out common placeholder values
-    const placeholders = [
-      'your_api_key_here',
-      'your_secret_here',
-      'insert_key_here',
-      'replace_with_your_key',
-      'your-api-key',
-      'your-secret-key',
-      'api_key_here',
-      'secret_key_here',
-    ];
-
-    const lowerValue = value.toLowerCase();
-    for (const placeholder of placeholders) {
-      if (lowerValue.includes(placeholder)) {
-        return false;
-      }
+    if (GENERIC_RULES.has(pattern.id)) {
+      // Interpolated values, sentences, paths and URLs, and names such as "refresh-token-expired".
+      return !/\$\{|\{\{|%\(|<[\w-]+>/.test(value) &&
+        !/\s/.test(value) &&
+        !(pattern.id === 'password-assignment' && /^(?:https?:\/\/|[./~])/.test(value)) &&
+        !/^(?:[a-z]+(?:[-_.][a-z]+)+|[A-Z]+(?:[-_.][A-Z]+)+)$/.test(value);
     }
 
     return true;
@@ -229,124 +206,41 @@ export class SecretScanner extends BaseAnalyzer {
    * entropy thresholds and severity levels.
    */
   private initializePatterns(): SecretPattern[] {
+    const { Error, Warning } = DiagnosticSeverity;
+    const rule = (
+      id: string,
+      name: string,
+      pattern: RegExp,
+      minEntropy: number,
+      severity: DiagnosticSeverity
+    ): SecretPattern => ({ id, name, pattern, minEntropy, severity });
+
+    // A string of n characters has at most log2(n) bits of entropy per character,
+    // so each threshold has to be reachable at the rule's minimum length.
     return [
-      {
-        id: 'aws-access-key',
-        name: 'AWS Access Key',
-        pattern: /(AKIA[0-9A-Z]{16})/g,
-        minEntropy: 4.5,
-        severity: vscode.DiagnosticSeverity.Error,
-        examples: ['AKIAIOSFODNN7EXAMPLE'],
-        description: 'AWS Access Key ID detected'
-      },
-      {
-        id: 'aws-secret-key',
-        name: 'AWS Secret Access Key',
-        pattern: /aws[_-]?secret[_-]?(?:access[_-]?)?key[_-]?[=:]\s*['"]([A-Za-z0-9/+=]{40})['"]]/gi,
-        minEntropy: 4.5,
-        severity: vscode.DiagnosticSeverity.Error,
-        examples: ['aws_secret_access_key="wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"'],
-        description: 'AWS Secret Access Key detected'
-      },
-      {
-        id: 'generic-api-key',
-        name: 'Generic API Key',
-        pattern: /(?:api[_-]?key|apikey|api[_-]?secret)[_-]?[=:]\s*['"]([A-Za-z0-9_\-]{20,})['"]]/gi,
-        minEntropy: 4.0,
-        severity: vscode.DiagnosticSeverity.Warning,
-        examples: ['api_key="[REDACTED-API-KEY]"'],
-        description: 'Generic API key pattern detected'
-      },
-      {
-        id: 'generic-secret',
-        name: 'Generic Secret',
-        pattern: /(?:secret|token|auth)[_-]?[=:]\s*['"]([A-Za-z0-9_\-]{20,})['"]]/gi,
-        minEntropy: 4.0,
-        severity: vscode.DiagnosticSeverity.Warning,
-        examples: ['secret="abcdef123456789012345678"'],
-        description: 'Generic secret pattern detected'
-      },
-      {
-        id: 'private-key',
-        name: 'Private Key',
-        pattern: /(-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----)/g,
-        minEntropy: 0, // Always flag private keys
-        severity: vscode.DiagnosticSeverity.Error,
-        examples: ['-----BEGIN PRIVATE KEY-----'],
-        description: 'Private key detected'
-      },
-      {
-        id: 'jwt-token',
-        name: 'JWT Token',
-        pattern: /(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/g,
-        minEntropy: 4.5,
-        severity: vscode.DiagnosticSeverity.Warning,
-        examples: ['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'],
-        description: 'JWT token detected'
-      },
-      {
-        id: 'password-assignment',
-        name: 'Hardcoded Password',
-        pattern: /(?:password|passwd|pwd)[_-]?[=:]\s*['"]([^'"]{8,})['"]]/gi,
-        minEntropy: 3.5,
-        severity: vscode.DiagnosticSeverity.Error,
-        examples: ['password = "MySecretPass123"'],
-        description: 'Hardcoded password detected'
-      },
-      {
-        id: 'github-token',
-        name: 'GitHub Token',
-        pattern: /(?:github|gh)[_-]?(?:token|pat|access)[_-]?[=:]\s*['"]([A-Za-z0-9_]{40,})['"]]/gi,
-        minEntropy: 4.0,
-        severity: vscode.DiagnosticSeverity.Error,
-        examples: ['github_token="ghp-[REDACTED]"'],
-        description: 'GitHub token detected'
-      },
-      {
-        id: 'slack-token',
-        name: 'Slack Token',
-        pattern: /(xox[pboa]-[0-9]{12}-[0-9]{12}-[A-Za-z0-9]{24,})/g,
-        minEntropy: 4.0,
-        severity: vscode.DiagnosticSeverity.Error,
-        examples: ['xoxb-[REDACTED]'],
-        description: 'Slack token detected'
-      },
-      {
-        id: 'stripe-key',
-        name: 'Stripe API Key',
-        pattern: /(sk_live_[A-Za-z0-9]{24,})/g,
-        minEntropy: 4.0,
-        severity: vscode.DiagnosticSeverity.Error,
-        examples: ['sk-live-[REDACTED]'],
-        description: 'Stripe live API key detected'
-      },
-      {
-        id: 'google-api-key',
-        name: 'Google API Key',
-        pattern: /AIza[0-9A-Za-z_-]{35}/g,
-        minEntropy: 4.0,
-        severity: vscode.DiagnosticSeverity.Warning,
-        examples: ['AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe'],
-        description: 'Google API key detected'
-      },
-      {
-        id: 'connection-string',
-        name: 'Database Connection String',
-        pattern: /(?:mongodb|mysql|postgresql|postgres|mssql):\/\/[^:]+:([^@]{8,})@/gi,
-        minEntropy: 3.5,
-        severity: vscode.DiagnosticSeverity.Error,
-        examples: ['mongodb://user:MyPassword123@localhost:27017/db'],
-        description: 'Database connection string with password detected'
-      },
-      {
-        id: 'oauth-token',
-        name: 'OAuth Token',
-        pattern: /(?:oauth|bearer)[_-]?(?:token|access)[_-]?[=:]\s*['"]([A-Za-z0-9_\-\.]{20,})['"]]/gi,
-        minEntropy: 4.0,
-        severity: vscode.DiagnosticSeverity.Warning,
-        examples: ['oauth_token="ya29.a0AfH6SMBx..."'],
-        description: 'OAuth token detected'
-      }
+      rule('private-key', 'Private Key', /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----/g, 0, Error),
+      rule('aws-access-key', 'AWS Access Key', /\b((?:AKIA|ASIA)[0-9A-Z]{16})\b/g, 3, Error),
+      rule('aws-secret-key', 'AWS Secret Access Key',
+        assignment('aws[_-]?secret(?:[_-]?access)?[_-]?key|secretAccessKey', '[A-Za-z0-9/+=]{40}'), 3.8, Error),
+      rule('github-token', 'GitHub Token',
+        /\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{50,})/g, 3.5, Error),
+      rule('github-token', 'GitHub Token',
+        assignment('(?:github|gh)[_-]?(?:token|pat|access)', '[A-Za-z0-9_]{40,}'), 3.3, Error),
+      rule('slack-token', 'Slack Token', /\b(xox[abeoprs]-[0-9]{10,}-[A-Za-z0-9-]{20,})/g, 3.3, Error),
+      rule('stripe-key', 'Stripe API Key', /\b([sr]k_live_[A-Za-z0-9]{24,})/g, 3.5, Error),
+      rule('google-api-key', 'Google API Key', /\bAIza[0-9A-Za-z_-]{35}/g, 3.5, Warning),
+      rule('jwt-token', 'JWT Token',
+        /\b(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/g, 4.5, Warning),
+      rule('connection-string', 'Database Connection String',
+        /\b(?:mongodb(?:\+srv)?|mysql|postgresql|postgres|mssql|redis|amqp):\/\/[^:/\s'"`@]*:([^@\s'"`/]{8,})@/gi, 2.5, Error),
+      rule('oauth-token', 'OAuth Token',
+        assignment('(?:oauth|bearer)[_-]?(?:access[_-]?)?(?:token|access)', '[A-Za-z0-9_.-]{20,}'), 3.3, Warning),
+      rule('generic-api-key', 'Generic API Key',
+        assignment('api[_-]?key|api[_-]?secret', '[A-Za-z0-9_+/=.-]{20,}'), 3.3, Warning),
+      rule('password-assignment', 'Hardcoded Password',
+        assignment('password|passwd|pwd', '[^\'"`]{8,}'), 2.5, Error),
+      rule('generic-secret', 'Generic Secret',
+        assignment('secret|token|auth|secret[_-]?key', '[A-Za-z0-9_-]{20,}'), 3.3, Warning)
     ];
   }
 

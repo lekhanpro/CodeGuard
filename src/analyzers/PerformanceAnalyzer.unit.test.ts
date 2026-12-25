@@ -296,7 +296,7 @@ for i in range(n):
         d.code === 'memory-leak' || d.message.toLowerCase().includes('memory leak')
       );
       expect(leakDiagnostic).toBeDefined();
-      expect(leakDiagnostic?.severity).toBe(vscode.DiagnosticSeverity.Error);
+      expect(leakDiagnostic?.severity).toBe(vscode.DiagnosticSeverity.Warning);
     });
 
     it('should detect setInterval without clearInterval', async () => {
@@ -321,8 +321,8 @@ for i in range(n):
     it('should detect unclosed file streams', async () => {
       const code = `
         function readFile() {
-          const stream = fs.createReadStream('file.txt');
-          stream.on('data', chunk => console.log(chunk));
+          const stream = fs.createWriteStream('file.txt');
+          stream.write('data');
         }
       `;
       const diagnostics = await analyzer.analyze({

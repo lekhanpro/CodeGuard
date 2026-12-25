@@ -7,13 +7,13 @@
  * Requirements: 9.1, 9.2, 9.3
  */
 
-import * as vscode from 'vscode';
-import { Analyzer, AnalysisContext, AnalysisResult, IncrementalAnalysisContext } from '../types';
+import { Analyzer, AnalysisContext, AnalysisResult } from '../types';
+import { Diagnostic, DiagnosticSeverity, Range } from '../types/diagnostics';
 
 /**
  * Re-export core analyzer types for convenience
  */
-export { Analyzer, AnalysisContext, AnalysisResult, IncrementalAnalysisContext };
+export { Analyzer, AnalysisContext, AnalysisResult };
 
 /**
  * Analyzer Registry for dynamic analyzer loading and management
@@ -138,27 +138,7 @@ export abstract class BaseAnalyzer implements Analyzer {
    * @param context - The analysis context
    * @returns Array of diagnostics found during analysis
    */
-  abstract analyze(context: AnalysisContext): Promise<vscode.Diagnostic[]>;
-
-  /**
-   * Check if this analyzer supports incremental analysis
-   * 
-   * @returns true if incremental analysis is supported, false otherwise
-   */
-  supportsIncremental(): boolean {
-    return false;
-  }
-
-  /**
-   * Perform incremental analysis (optional)
-   * 
-   * @param context - The incremental analysis context
-   * @returns Array of diagnostics found during analysis
-   */
-  async analyzeIncremental?(context: IncrementalAnalysisContext): Promise<vscode.Diagnostic[]> {
-    // Default implementation falls back to full analysis
-    return this.analyze(context);
-  }
+  abstract analyze(context: AnalysisContext): Promise<Diagnostic[]>;
 
   /**
    * Helper method to create a diagnostic
@@ -167,15 +147,15 @@ export abstract class BaseAnalyzer implements Analyzer {
    * @param message - The diagnostic message
    * @param severity - The severity level
    * @param code - The diagnostic code/rule ID
-   * @returns A VSCode diagnostic object
+   * @returns The diagnostic
    */
   protected createDiagnostic(
-    range: vscode.Range,
+    range: Range,
     message: string,
-    severity: vscode.DiagnosticSeverity,
+    severity: DiagnosticSeverity,
     code: string
-  ): vscode.Diagnostic {
-    const diagnostic = new vscode.Diagnostic(range, message, severity);
+  ): Diagnostic {
+    const diagnostic = new Diagnostic(range, message, severity);
     diagnostic.source = 'codeguard';
     diagnostic.code = code;
     return diagnostic;

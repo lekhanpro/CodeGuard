@@ -112,7 +112,7 @@ describe('Language Support Integration Tests', () => {
 
     it('should detect secrets in JavaScript', async () => {
       const code = `
-        const apiKey = "sk-test-placeholder-key-value";
+        const apiKey = "k3Jx9QpL2vRt7WmZ4nBc8YhD";
         const awsKey = "AKIAIOSFODNN7EXAMPLE";
       `;
 
@@ -224,7 +224,7 @@ describe('Language Support Integration Tests', () => {
     it('should detect secrets in TypeScript', async () => {
       const code = `
         const config: Config = {
-          apiKey: "sk-test-placeholder-key-value",
+          apiKey: "k3Jx9QpL2vRt7WmZ4nBc8YhD",
           awsAccessKey: "AKIAIOSFODNN7EXAMPLE"
         };
       `;
@@ -358,7 +358,7 @@ obj = pickle.loads(data)
 
     it('should detect secrets in Python', async () => {
       const code = `
-API_KEY = "sk-test-placeholder-key-value"
+API_KEY = "k3Jx9QpL2vRt7WmZ4nBc8YhD"
 AWS_ACCESS_KEY = "AKIAIOSFODNN7EXAMPLE"
 password = "MySecretPassword123"
       `;
@@ -497,7 +497,7 @@ Object obj = ois.readObject();
     it('should detect secrets in Java', async () => {
       const code = `
 public class Config {
-    private static final String API_KEY = "sk-test-placeholder-key-value";
+    private static final String API_KEY = "k3Jx9QpL2vRt7WmZ4nBc8YhD";
     private static final String AWS_KEY = "AKIAIOSFODNN7EXAMPLE";
 }
       `;
@@ -757,10 +757,10 @@ public void processMatrix(int[][][] matrix) {
 
     it('should detect similar secrets across all supported languages', async () => {
       const patterns = {
-        javascript: 'const apiKey = "sk-test-placeholder-key-value";',
-        typescript: 'const apiKey: string = "sk-test-placeholder-key-value";',
-        python: 'api_key = "sk-test-placeholder-key-value"',
-        java: 'String apiKey = "sk-test-placeholder-key-value";'
+        javascript: 'const apiKey = "k3Jx9QpL2vRt7WmZ4nBc8YhD";',
+        typescript: 'const apiKey: string = "k3Jx9QpL2vRt7WmZ4nBc8YhD";',
+        python: 'api_key = "k3Jx9QpL2vRt7WmZ4nBc8YhD"',
+        java: 'String apiKey = "k3Jx9QpL2vRt7WmZ4nBc8YhD";'
       };
 
       for (const [lang, code] of Object.entries(patterns)) {
