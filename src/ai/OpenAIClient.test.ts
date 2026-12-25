@@ -158,8 +158,8 @@ describe('OpenAIClient', () => {
       const callArgs = mockFetch.mock.calls[0];
       const requestBody = JSON.parse(callArgs[1].body);
 
-      expect(requestBody.max_tokens).toBe(1000);
-      expect(requestBody.temperature).toBe(0.1);
+      expect(requestBody.max_completion_tokens).toBe(1000);
+      expect(requestBody.temperature).toBeUndefined();
     });
 
     it('should update rate limit info from response headers', async () => {

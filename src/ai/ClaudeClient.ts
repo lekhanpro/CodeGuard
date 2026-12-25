@@ -12,7 +12,7 @@ export class ClaudeClient implements AIClient {
     limit: 1000
   };
 
-  constructor(apiKey: string, model: string = 'claude-3-sonnet-20240229') {
+  constructor(apiKey: string, model: string) {
     this.apiKey = apiKey;
     this.model = model;
     this.privacyMonitor = PrivacyMonitor.getInstance();
@@ -38,7 +38,6 @@ export class ClaudeClient implements AIClient {
     const requestBody = {
       model: this.model,
       max_tokens: options.maxTokens || 1000,
-      temperature: options.temperature || 0.1,
       messages: [
         {
           role: 'user',
@@ -49,7 +48,7 @@ export class ClaudeClient implements AIClient {
     };
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), options.timeout || 3000);
+    const timeoutId = setTimeout(() => controller.abort(), options.timeout || 60000);
 
     try {
       // Record the request
@@ -74,11 +73,11 @@ export class ClaudeClient implements AIClient {
         this.updateRateLimitInfo(response.headers);
 
         if (!response.ok) {
-          const errorData = await response.json().catch(() => ({})) as any;
+          const errorData = await response.json().catch(() => ({})) as { error?: { message?: string } };
           throw new Error(`Claude API error: ${response.status} - ${errorData.error?.message || response.statusText}`);
         }
 
-        const data = await response.json() as any;
+        const data = await response.json() as { content?: Array<{ type: string; text: string }> };
         
         if (!data.content || data.content.length === 0) {
           throw new Error('No content returned from Claude API');
@@ -86,8 +85,8 @@ export class ClaudeClient implements AIClient {
 
         // Claude returns content as an array of content blocks
         const textContent = data.content
-          .filter((block: any) => block.type === 'text')
-          .map((block: any) => block.text)
+          .filter(block => block.type === 'text')
+          .map(block => block.text)
           .join('');
 
         return textContent.trim();
@@ -99,12 +98,12 @@ export class ClaudeClient implements AIClient {
       
       if (error instanceof Error) {
         if (error.name === 'AbortError') {
-          throw new Error('Claude API request timed out');
+          throw new Error('Claude API request timed out', { cause: error });
         }
         throw error;
       }
       
-      throw new Error('Unknown error occurred while calling Claude API');
+      throw new Error('Unknown error occurred while calling Claude API', { cause: error });
     }
   }
 

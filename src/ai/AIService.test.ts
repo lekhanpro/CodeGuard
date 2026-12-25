@@ -1,301 +1,58 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import * as vscode from 'vscode';
-import { AIServiceImpl, FixRequest } from './AIService';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { createClient, generateFix, parseFix } from './AIService';
 import { OpenAIClient } from './OpenAIClient';
 import { ClaudeClient } from './ClaudeClient';
+import { OllamaClient } from './OllamaClient';
 
-// Mock vscode
-vi.mock('vscode', () => ({
-  workspace: {
-    getConfiguration: vi.fn()
-  },
-  DiagnosticSeverity: {
-    Error: 0,
-    Warning: 1,
-    Information: 2,
-    Hint: 3
-  }
-}));
+const settings = { enabled: true, maxTokens: 1000, model: 'some-model', apiKey: 'key' };
 
-// Mock the AI clients
-vi.mock('./OpenAIClient');
-vi.mock('./ClaudeClient');
-
-describe('AIService', () => {
-  let aiService: AIServiceImpl;
-  let mockConfig: any;
-
-  beforeEach(() => {
-    mockConfig = {
-      get: vi.fn()
-    };
-    
-    (vscode.workspace.getConfiguration as any).mockReturnValue(mockConfig);
-    
-    // Reset mocks
-    vi.clearAllMocks();
+describe('createClient', () => {
+  it('creates the client for each provider', () => {
+    expect(createClient({ ...settings, provider: 'openai' })).toBeInstanceOf(OpenAIClient);
+    expect(createClient({ ...settings, provider: 'claude' })).toBeInstanceOf(ClaudeClient);
+    expect(createClient({ ...settings, provider: 'ollama', apiKey: '' })).toBeInstanceOf(OllamaClient);
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
+  it('names the setting that is missing', () => {
+    expect(() => createClient({ ...settings, provider: 'none' })).toThrow('codeguard.ai.provider');
+    expect(() => createClient({ ...settings, provider: 'openai', apiKey: ' ' })).toThrow('codeguard.ai.apiKey');
+    expect(() => createClient({ ...settings, provider: 'ollama', model: '' })).toThrow('codeguard.ai.model');
+  });
+});
+
+describe('generateFix', () => {
+  it('passes the code, context and token limit on', async () => {
+    const complete = vi.fn(async () => '{"fixedCode":"b","explanation":"c"}');
+    const request = { issue: 'ISSUE', code: 'CODE', contextBefore: 'BEFORE', contextAfter: 'AFTER', languageId: 'python' };
+    expect(await generateFix({ complete }, request, 77)).toEqual({ fixedCode: 'b', explanation: 'c' });
+    const [prompt, options] = complete.mock.calls[0] as unknown as [string, unknown];
+    expect(prompt).toMatch(/python[\s\S]*ISSUE[\s\S]*BEFORE[\s\S]*CODE[\s\S]*AFTER/);
+    expect(options).toEqual({ maxTokens: 77 });
   });
 
-  describe('initialization', () => {
-    it('should initialize with no client when AI is disabled', () => {
-      mockConfig.get.mockImplementation((key: string, defaultValue?: any) => {
-        if (key === 'ai.provider') return 'none';
-        if (key === 'ai.apiKey') return '';
-        return defaultValue;
-      });
+  it('reads JSON inside a code fence and rejects anything else', () => {
+    expect(parseFix('```json\n{"fixedCode": ""}\n```')).toEqual({ fixedCode: '', explanation: '' });
+    for (const bad of ['', 'no', '{"explanation":"x"}', '{broken}']) {
+      expect(() => parseFix(bad)).toThrow('usable fix');
+    }
+  });
+});
 
-      aiService = new AIServiceImpl();
-      expect(aiService.isAvailable()).toBe(false);
-    });
+describe('OllamaClient', () => {
+  afterEach(() => vi.unstubAllGlobals());
 
-    it('should initialize OpenAI client when configured', () => {
-      mockConfig.get.mockImplementation((key: string, defaultValue?: any) => {
-        if (key === 'ai.provider') return 'openai';
-        if (key === 'ai.apiKey') return 'sk-test-key';
-        if (key === 'ai.model') return 'gpt-4';
-        return defaultValue;
-      });
-
-      const mockOpenAIClient = {
-        isAvailable: vi.fn().mockReturnValue(true),
-        complete: vi.fn(),
-        getRateLimitInfo: vi.fn()
-      };
-      
-      (OpenAIClient as any).mockImplementation(() => mockOpenAIClient);
-
-      aiService = new AIServiceImpl();
-      expect(OpenAIClient).toHaveBeenCalledWith('sk-test-key', 'gpt-4');
-      expect(aiService.isAvailable()).toBe(true);
-    });
-
-    it('should initialize Claude client when configured', () => {
-      mockConfig.get.mockImplementation((key: string, defaultValue?: any) => {
-        if (key === 'ai.provider') return 'claude';
-        if (key === 'ai.apiKey') return 'sk-ant-test-key';
-        if (key === 'ai.model') return 'claude-3-sonnet-20240229';
-        return defaultValue;
-      });
-
-      const mockClaudeClient = {
-        isAvailable: vi.fn().mockReturnValue(true),
-        complete: vi.fn(),
-        getRateLimitInfo: vi.fn()
-      };
-      
-      (ClaudeClient as any).mockImplementation(() => mockClaudeClient);
-
-      aiService = new AIServiceImpl();
-      expect(ClaudeClient).toHaveBeenCalledWith('sk-ant-test-key', 'claude-3-sonnet-20240229');
-      expect(aiService.isAvailable()).toBe(true);
-    });
+  it('returns the response text', async () => {
+    const fetchMock = vi.fn(async () => Response.json({ response: ' hi ' }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await new OllamaClient('m').complete('p', { maxTokens: 5 })).toBe('hi');
+    const [, request] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(request.body as string)).toEqual({ model: 'm', prompt: 'p', stream: false, options: { num_predict: 5 } });
   });
 
-  describe('generateFix', () => {
-    beforeEach(() => {
-      mockConfig.get.mockImplementation((key: string, defaultValue?: any) => {
-        if (key === 'ai.provider') return 'openai';
-        if (key === 'ai.apiKey') return 'sk-test-key';
-        return defaultValue;
-      });
-    });
-
-    it('should generate AI fix when available', async () => {
-      const mockClient = {
-        isAvailable: vi.fn().mockReturnValue(true),
-        complete: vi.fn().mockResolvedValue('{"fixedCode": "const result = query(?, [userInput]);", "explanation": "Use parameterized query", "confidence": 0.9}'),
-        getRateLimitInfo: vi.fn()
-      };
-      
-      (OpenAIClient as any).mockImplementation(() => mockClient);
-
-      aiService = new AIServiceImpl();
-
-      const request: FixRequest = {
-        diagnostic: {
-          message: 'SQL injection vulnerability',
-          code: 'sql-injection',
-          severity: vscode.DiagnosticSeverity.Error
-        } as vscode.Diagnostic,
-        codeSnippet: 'const result = query("SELECT * FROM users WHERE id = " + userInput);',
-        contextBefore: 'function getUser(userInput) {',
-        contextAfter: '  return result;\n}',
-        languageId: 'javascript'
-      };
-
-      const result = await aiService.generateFix(request);
-
-      expect(result.fixedCode).toBe('const result = query(?, [userInput]);');
-      expect(result.explanation).toBe('Use parameterized query');
-      expect(result.confidence).toBe(0.9);
-      expect(mockClient.complete).toHaveBeenCalledWith(
-        expect.stringContaining('SQL injection vulnerability'),
-        expect.objectContaining({ maxTokens: 1000, temperature: 0.1, timeout: 3000 })
-      );
-    });
-
-    it('should fallback to rule-based fix when AI fails', async () => {
-      const mockClient = {
-        isAvailable: vi.fn().mockReturnValue(true),
-        complete: vi.fn().mockRejectedValue(new Error('API error')),
-        getRateLimitInfo: vi.fn()
-      };
-      
-      (OpenAIClient as any).mockImplementation(() => mockClient);
-
-      aiService = new AIServiceImpl();
-
-      const request: FixRequest = {
-        diagnostic: {
-          message: 'SQL injection vulnerability',
-          code: 'sql-injection',
-          severity: vscode.DiagnosticSeverity.Error
-        } as vscode.Diagnostic,
-        codeSnippet: 'const result = query("SELECT * FROM users WHERE id = " + userInput);',
-        contextBefore: '',
-        contextAfter: '',
-        languageId: 'javascript'
-      };
-
-      const result = await aiService.generateFix(request);
-
-      expect(result.fixedCode).toContain(', ?');
-      expect(result.explanation).toBe('Use parameterized queries instead of string concatenation');
-      expect(result.confidence).toBe(0.7);
-    });
-
-    it('should cache AI responses', async () => {
-      const mockClient = {
-        isAvailable: vi.fn().mockReturnValue(true),
-        complete: vi.fn().mockResolvedValue('{"fixedCode": "fixed", "explanation": "test", "confidence": 0.8}'),
-        getRateLimitInfo: vi.fn()
-      };
-      
-      (OpenAIClient as any).mockImplementation(() => mockClient);
-
-      aiService = new AIServiceImpl();
-
-      const request: FixRequest = {
-        diagnostic: {
-          message: 'Test issue',
-          code: 'test-rule',
-          severity: vscode.DiagnosticSeverity.Warning
-        } as vscode.Diagnostic,
-        codeSnippet: 'test code',
-        contextBefore: '',
-        contextAfter: '',
-        languageId: 'javascript'
-      };
-
-      // First call
-      await aiService.generateFix(request);
-      expect(mockClient.complete).toHaveBeenCalledTimes(1);
-
-      // Second call should use cache
-      await aiService.generateFix(request);
-      expect(mockClient.complete).toHaveBeenCalledTimes(1);
-    });
-
-    it('should throw error when AI service is not available', async () => {
-      mockConfig.get.mockImplementation((key: string) => {
-        if (key === 'ai.provider') return 'none';
-        return '';
-      });
-
-      aiService = new AIServiceImpl();
-
-      const request: FixRequest = {
-        diagnostic: {
-          message: 'Test issue',
-          code: 'test-rule'
-        } as vscode.Diagnostic,
-        codeSnippet: 'test code',
-        contextBefore: '',
-        contextAfter: '',
-        languageId: 'javascript'
-      };
-
-      await expect(aiService.generateFix(request)).rejects.toThrow('AI service is not available');
-    });
-  });
-
-  describe('explainIssue', () => {
-    beforeEach(() => {
-      mockConfig.get.mockImplementation((key: string, defaultValue?: any) => {
-        if (key === 'ai.provider') return 'openai';
-        if (key === 'ai.apiKey') return 'sk-test-key';
-        return defaultValue;
-      });
-    });
-
-    it('should generate AI explanation when available', async () => {
-      const mockClient = {
-        isAvailable: vi.fn().mockReturnValue(true),
-        complete: vi.fn().mockResolvedValue('This is a SQL injection vulnerability that occurs when...'),
-        getRateLimitInfo: vi.fn()
-      };
-      
-      (OpenAIClient as any).mockImplementation(() => mockClient);
-
-      aiService = new AIServiceImpl();
-
-      const diagnostic = {
-        message: 'SQL injection vulnerability',
-        code: 'sql-injection'
-      } as vscode.Diagnostic;
-
-      const result = await aiService.explainIssue(diagnostic, 'const query = "SELECT * FROM users WHERE id = " + userInput;');
-
-      expect(result).toBe('This is a SQL injection vulnerability that occurs when...');
-      expect(mockClient.complete).toHaveBeenCalledWith(
-        expect.stringContaining('SQL injection vulnerability'),
-        expect.objectContaining({ maxTokens: 500, temperature: 0.2, timeout: 3000 })
-      );
-    });
-
-    it('should fallback to rule-based explanation when AI fails', async () => {
-      const mockClient = {
-        isAvailable: vi.fn().mockReturnValue(true),
-        complete: vi.fn().mockRejectedValue(new Error('API error')),
-        getRateLimitInfo: vi.fn()
-      };
-      
-      (OpenAIClient as any).mockImplementation(() => mockClient);
-
-      aiService = new AIServiceImpl();
-
-      const diagnostic = {
-        message: 'SQL injection vulnerability',
-        code: 'sql-injection'
-      } as vscode.Diagnostic;
-
-      const result = await aiService.explainIssue(diagnostic, 'test context');
-
-      expect(result).toContain('SQL injection attacks');
-      expect(result).toContain('parameterized queries');
-    });
-
-    it('should provide rule-based explanation when AI is not available', async () => {
-      mockConfig.get.mockImplementation((key: string) => {
-        if (key === 'ai.provider') return 'none';
-        return '';
-      });
-
-      aiService = new AIServiceImpl();
-
-      const diagnostic = {
-        message: 'XSS vulnerability',
-        code: 'xss'
-      } as vscode.Diagnostic;
-
-      const result = await aiService.explainIssue(diagnostic, 'test context');
-
-      expect(result).toContain('Cross-Site Scripting');
-      expect(result).toContain('textContent');
-    });
+  it('explains failures', async () => {
+    vi.stubGlobal('fetch', async () => { throw new TypeError('fetch failed'); });
+    await expect(new OllamaClient('m').complete('p')).rejects.toThrow('Is it running?');
+    vi.stubGlobal('fetch', async () => Response.json({ error: 'model not found' }, { status: 404 }));
+    await expect(new OllamaClient('m').complete('p')).rejects.toThrow('404 - model not found');
   });
 });
