@@ -246,8 +246,11 @@ describe('WorkerThreadManager', () => {
 
   describe('Recovery', () => {
     const request: AnalysisRequest = { fileUri: 'a.js', content: 'eval(x);', languageId: 'javascript', version: 1 };
+    let folder: string;
+    beforeEach(() => { folder = fs.mkdtempSync(path.join(os.tmpdir(), 'codeguard-worker-')); });
+    afterEach(() => fs.rmSync(folder, { recursive: true, force: true }));
     const workerFile = (code: string): string => {
-      const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'codeguard-worker-')), 'worker.js');
+      const file = path.join(folder, 'worker.js');
       fs.writeFileSync(file, code);
       return file;
     };
