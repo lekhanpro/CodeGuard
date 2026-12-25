@@ -1,580 +1,339 @@
 /**
- * CodeGuard VSCode Extension Entry Point
- * 
- * This is the main entry point for the CodeGuard extension.
- * It handles extension activation, deactivation, and lifecycle management.
- * 
- * Requirements: 16.1, 16.2, 16.4, 16.5
+ * CodeGuard extension entry point: activation, document listeners and commands.
  */
 
 import * as vscode from 'vscode';
 import { ConfigurationManager } from './config/ConfigurationManager';
 import { DiagnosticManager } from './diagnostics/DiagnosticManager';
+import { IGNORE_FILE, isIgnored, loadIgnoreRules, relativePath, severityOverrides } from './diagnostics/rules';
 import { CodeActionProvider } from './providers/CodeActionProvider';
+import { StatusBarProvider } from './providers/StatusBarProvider';
 import { WorkerThreadManager } from './engine/WorkerThreadManager';
-import { debounceAsync } from './utils/debounce';
 import { PrivacyMonitor } from './privacy/PrivacyMonitor';
-import { ResourceMonitor } from './engine/ResourceMonitor';
+import { fixWithAI } from './ai/fixWithAI';
+import { CodeGuardConfig, IgnoreRule } from './types';
+import { disposeLog, ISSUES_URL, log } from './utils/log';
 
-// Global state for the extension
-let configManager: ConfigurationManager | undefined;
-let diagnosticManager: DiagnosticManager | undefined;
-let codeActionProvider: CodeActionProvider | undefined;
-let workerManager: WorkerThreadManager | undefined;
-let resourceMonitor: ResourceMonitor | undefined;
-const documentChangeListeners: Map<string, vscode.Disposable> = new Map();
+/** VS Code language id -> language the analysers understand. */
+const LANGUAGES: Record<string, string> = {
+  javascript: 'javascript',
+  javascriptreact: 'javascript',
+  typescript: 'typescript',
+  typescriptreact: 'typescript',
+  python: 'python',
+  java: 'java'
+};
 
-/**
- * Extension activation function
- * Called when the extension is activated (on opening supported file types)
- * 
- * @param context - VSCode extension context
- */
+/** Files on disk and unsaved files, but not the read-only copies shown in diffs. */
+const SCHEMES = ['file', 'untitled'];
+
+const ANALYZER_NAMES: Record<keyof CodeGuardConfig['analyzers'], string> = {
+  security: 'security',
+  performance: 'performance',
+  secrets: 'secrets',
+  codeSmells: 'code-smells'
+};
+
+let extension: CodeGuardExtension | undefined;
+
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
-  const activationStart = Date.now();
-  console.log('CodeGuard extension is now activating...');
-
   try {
-    // Initialize configuration manager
-    configManager = new ConfigurationManager();
-    const config = configManager.getConfig();
-    console.log('Configuration loaded:', { 
-      enabled: config.enabled, 
-      debounceMs: config.debounceMs 
-    });
-
-    // Initialize privacy monitor with configuration
-    const privacyMonitor = PrivacyMonitor.getInstance();
-    privacyMonitor.updateSettings(
-      config.privacy.disableNetworkFeatures,
-      config.privacy.disableTelemetry
-    );
-    console.log('Privacy monitor initialized:', {
-      networkEnabled: !config.privacy.disableNetworkFeatures,
-      telemetryEnabled: !config.privacy.disableTelemetry
-    });
-
-    // Initialize resource monitor
-    resourceMonitor = ResourceMonitor.getInstance();
-    resourceMonitor.updateLimits({
-      maxMemoryMB: 200,
-      dormantMemoryMB: 5,
-      checkIntervalMs: 5000
-    });
-    
-    // Register callbacks for cache control
-    resourceMonitor.onCacheDisabled(() => {
-      console.log('ResourceMonitor: Cache disabled due to high memory usage');
-      // Cache manager will automatically skip caching when resource monitor reports disabled
-    });
-    
-    resourceMonitor.onCacheEnabled(() => {
-      console.log('ResourceMonitor: Cache re-enabled, memory usage normalized');
-    });
-    
-    // Start resource monitoring
-    resourceMonitor.startMonitoring();
-    console.log('Resource monitor initialized and started');
-    
-    // Set initial dormant mode (no files open yet)
-    updateDormantMode();
-
-
-    // Initialize worker thread manager
-    workerManager = new WorkerThreadManager(config.maxAnalysisTimeMs);
-    await workerManager.initialize();
-    console.log('Worker thread manager initialized');
-
-    // Initialize diagnostic collection
-    diagnosticManager = new DiagnosticManager();
-    console.log('Diagnostic manager initialized');
-
-    // Initialize code action provider
-    codeActionProvider = new CodeActionProvider(config.ai.enabled);
-    const codeActionDisposable = vscode.languages.registerCodeActionsProvider(
-      [
-        { language: 'javascript', scheme: 'file' },
-        { language: 'typescript', scheme: 'file' },
-        { language: 'python', scheme: 'file' },
-        { language: 'java', scheme: 'file' }
-      ],
-      codeActionProvider,
-      {
-        providedCodeActionKinds: [vscode.CodeActionKind.QuickFix]
-      }
-    );
-    context.subscriptions.push(codeActionDisposable);
-    console.log('Code action provider registered');
-
-    // Register document change listeners with debounce
-    if (config.enabled) {
-      registerDocumentChangeListeners(config.debounceMs);
-      console.log(`Document change listeners registered with ${config.debounceMs}ms debounce`);
-    }
-
-    // Watch for configuration changes
-    const configWatcher = configManager.watchConfig((newConfig) => {
-      console.log('Configuration changed, updating listeners...');
-      
-      // Update privacy monitor settings
-      const privacyMonitor = PrivacyMonitor.getInstance();
-      privacyMonitor.updateSettings(
-        newConfig.privacy.disableNetworkFeatures,
-        newConfig.privacy.disableTelemetry
-      );
-      
-      // Update code action provider AI status
-      if (codeActionProvider) {
-        codeActionProvider.setAIEnabled(newConfig.ai.enabled);
-      }
-      
-      // Re-register document listeners with new debounce value
-      if (newConfig.enabled) {
-        registerDocumentChangeListeners(newConfig.debounceMs);
-      } else {
-        // Disable listeners if extension is disabled
-        disposeDocumentChangeListeners();
-      }
-    });
-    context.subscriptions.push(configWatcher);
-
-    // Register command palette commands
-    registerCommands(context);
-    console.log('Commands registered');
-
-    // Add diagnostic manager to subscriptions for cleanup
-    context.subscriptions.push({
-      dispose: () => {
-        diagnosticManager?.dispose();
-      }
-    });
-
-    // Add worker manager to subscriptions for cleanup
-    context.subscriptions.push({
-      dispose: async () => {
-        if (workerManager) {
-          await workerManager.shutdown();
-        }
-      }
-    });
-
-    const activationTime = Date.now() - activationStart;
-    console.log(`CodeGuard extension activated successfully in ${activationTime}ms`);
-    
-    // Show activation message if it took longer than expected
-    if (activationTime > 500) {
-      console.warn(`Extension activation took ${activationTime}ms (expected <500ms)`);
-      vscode.window.showWarningMessage(
-        `CodeGuard: Activation took ${activationTime}ms (slower than expected). This may affect performance.`,
-        'View Output',
-        'Report Issue'
-      ).then(action => {
-        if (action === 'View Output') {
-          vscode.commands.executeCommand('workbench.action.output.toggleOutput');
-        } else if (action === 'Report Issue') {
-          vscode.env.openExternal(vscode.Uri.parse('https://github.com/codeguard/issues'));
-        }
-      });
-    } else {
-      // Show brief success message in status bar
-      vscode.window.setStatusBarMessage('$(check) CodeGuard activated successfully', 3000);
-    }
+    extension = new CodeGuardExtension(context);
+    extension.start();
   } catch (error) {
-    console.error('Failed to activate CodeGuard extension:', error);
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+    log().error('Activation failed:', error as Error);
     vscode.window.showErrorMessage(
-      `CodeGuard: Failed to activate - ${errorMessage}`,
+      `CodeGuard: Failed to activate - ${messageOf(error)}`,
       'View Output',
-      'Report Issue',
-      'Retry'
+      'Report Issue'
     ).then(action => {
       if (action === 'View Output') {
-        vscode.commands.executeCommand('workbench.action.output.toggleOutput');
+        log().show();
       } else if (action === 'Report Issue') {
-        vscode.env.openExternal(vscode.Uri.parse('https://github.com/codeguard/issues'));
-      } else if (action === 'Retry') {
-        // Reload window to retry activation
-        vscode.commands.executeCommand('workbench.action.reloadWindow');
+        vscode.env.openExternal(vscode.Uri.parse(ISSUES_URL));
       }
     });
     throw error;
   }
 }
 
-/**
- * Register document change listeners with debounce mechanism
- * 
- * @param debounceMs - Debounce delay in milliseconds
- */
-function registerDocumentChangeListeners(debounceMs: number): void {
-  // Dispose existing listeners first
-  disposeDocumentChangeListeners();
-
-  // Create debounced analysis function
-  const debouncedAnalyze = debounceAsync(async (document: vscode.TextDocument) => {
-    await analyzeDocument(document);
-  }, debounceMs);
-
-  // Register listener for document changes
-  const changeListener = vscode.workspace.onDidChangeTextDocument((event) => {
-    const document = event.document;
-    
-    // Only analyze supported file types
-    if (isSupportedLanguage(document.languageId)) {
-      debouncedAnalyze(document);
-    }
-  });
-
-  // Register listener for document open
-  const openListener = vscode.workspace.onDidOpenTextDocument((document) => {
-    // Update dormant mode when document opens
-    updateDormantMode();
-    
-    // Analyze immediately when document is opened
-    if (isSupportedLanguage(document.languageId)) {
-      analyzeDocument(document).catch((error) => {
-        console.error('Error analyzing document on open:', error);
-      });
-    }
-  });
-
-  // Register listener for document close (clear diagnostics)
-  const closeListener = vscode.workspace.onDidCloseTextDocument((document) => {
-    if (diagnosticManager && isSupportedLanguage(document.languageId)) {
-      diagnosticManager.clearDiagnostics(document.uri);
-    }
-    
-    // Update dormant mode when document closes
-    updateDormantMode();
-  });
-
-  // Store listeners for cleanup
-  documentChangeListeners.set('change', changeListener);
-  documentChangeListeners.set('open', openListener);
-  documentChangeListeners.set('close', closeListener);
-
-  // Analyze all currently open documents
-  for (const document of vscode.workspace.textDocuments) {
-    if (isSupportedLanguage(document.languageId)) {
-      analyzeDocument(document).catch((error) => {
-        console.error('Error analyzing open document:', error);
-      });
-    }
-  }
+/** VS Code waits for this, so the analysis cache is saved before the window closes. */
+export async function deactivate(): Promise<void> {
+  await extension?.dispose();
+  extension = undefined;
+  disposeLog();
 }
 
-/**
- * Dispose of all document change listeners
- */
-function disposeDocumentChangeListeners(): void {
-  for (const listener of documentChangeListeners.values()) {
-    listener.dispose();
-  }
-  documentChangeListeners.clear();
-}
+class CodeGuardExtension {
+  private readonly config = new ConfigurationManager();
+  private readonly diagnostics: DiagnosticManager;
+  private readonly statusBar: StatusBarProvider;
+  private readonly codeActions: CodeActionProvider;
+  private worker: WorkerThreadManager;
+  private readonly timers = new Map<string, NodeJS.Timeout>();
+  private failureShown = false;
 
-/**
- * Check if a language is supported by CodeGuard
- * 
- * @param languageId - VSCode language identifier
- * @returns True if the language is supported
- */
-function isSupportedLanguage(languageId: string): boolean {
-  const supportedLanguages = ['javascript', 'typescript', 'python', 'java'];
-  return supportedLanguages.includes(languageId);
-}
-
-/**
- * Update dormant mode based on open documents
- * 
- * Enters dormant mode when no supported files are open
- * Exits dormant mode when at least one supported file is open
- */
-function updateDormantMode(): void {
-  if (!resourceMonitor) {
-    return;
-  }
-  
-  // Check if any supported files are open
-  const hasSupportedFiles = vscode.workspace.textDocuments.some(doc => 
-    isSupportedLanguage(doc.languageId)
-  );
-  
-  // Set dormant mode (true if no supported files)
-  resourceMonitor.setDormantMode(!hasSupportedFiles);
-}
-
-/**
- * Analyze a document and update diagnostics
- * 
- * @param document - Document to analyze
- */
-async function analyzeDocument(document: vscode.TextDocument): Promise<void> {
-  if (!diagnosticManager || !configManager || !workerManager) {
-    console.warn('CodeGuard: Cannot analyze - managers not initialized');
-    return;
+  constructor(private readonly context: vscode.ExtensionContext) {
+    const config = this.config.getConfig();
+    this.diagnostics = new DiagnosticManager(() => this.statusBar?.update());
+    this.statusBar = new StatusBarProvider(this.diagnostics);
+    this.codeActions = new CodeActionProvider(config.ai.enabled);
+    this.worker = this.createWorker(config);
+    this.applyPrivacy(config);
   }
 
-  const config = configManager.getConfig();
-  if (!config.enabled) {
-    console.log('CodeGuard: Analysis skipped - extension is disabled');
-    return;
-  }
+  start(): void {
+    const { workspace, languages } = vscode;
+    const selector = Object.keys(LANGUAGES).flatMap(language => SCHEMES.map(scheme => ({ language, scheme })));
 
-  try {
-    console.log(`Analyzing document: ${document.uri.fsPath}`);
-    
-    // Get privacy monitor and record network request count before analysis
-    const privacyMonitor = PrivacyMonitor.getInstance();
-    const requestCountBefore = privacyMonitor.getNetworkRequests().length;
-    
-    // Call analysis engine in worker thread
-    const result = await workerManager.analyze({
-      fileUri: document.uri.toString(),
-      content: document.getText(),
-      languageId: document.languageId,
-      version: document.version
-    });
-    
-    // Verify that no network requests were made during static analysis
-    const isLocalAnalysis = privacyMonitor.verifyLocalAnalysis(requestCountBefore);
-    if (!isLocalAnalysis) {
-      console.error('WARNING: Network requests detected during static analysis! This violates privacy requirement 8.1');
-      vscode.window.showWarningMessage(
-        'CodeGuard: Unexpected network activity detected during analysis. Please report this issue.',
-        'Report Issue'
-      ).then(action => {
-        if (action === 'Report Issue') {
-          vscode.env.openExternal(vscode.Uri.parse('https://github.com/codeguard/issues'));
+    this.context.subscriptions.push(
+      languages.registerCodeActionsProvider(selector, this.codeActions, {
+        providedCodeActionKinds: [vscode.CodeActionKind.QuickFix]
+      }),
+      workspace.onDidChangeTextDocument(({ document, contentChanges }) => {
+        if (contentChanges.length > 0) {
+          this.schedule(document);
         }
-      });
+      }),
+      workspace.onDidOpenTextDocument(document => this.analyzeInBackground(document)),
+      workspace.onDidCloseTextDocument(document => {
+        this.cancel(document);
+        this.diagnostics.clearDiagnostics(document.uri);
+      }),
+      workspace.onDidSaveTextDocument(document => {
+        if (document.fileName.endsWith(IGNORE_FILE)) {
+          this.analyzeOpenDocuments();
+        }
+      }),
+      this.config.watchConfig(config => this.onConfigChanged(config)),
+      ...this.registerCommands()
+    );
+    this.analyzeOpenDocuments();
+  }
+
+  async dispose(): Promise<void> {
+    this.timers.forEach(timer => clearTimeout(timer));
+    this.timers.clear();
+    this.config.dispose();
+    this.statusBar.dispose();
+    this.diagnostics.dispose();
+    await this.worker.shutdown();
+  }
+
+  // --- Analysis ---------------------------------------------------------------
+
+  private canAnalyze(document: vscode.TextDocument): boolean {
+    return document.languageId in LANGUAGES && SCHEMES.includes(document.uri.scheme);
+  }
+
+  /** Analyse once typing pauses. Each document has its own timer. */
+  private schedule(document: vscode.TextDocument): void {
+    if (!this.canAnalyze(document) || !this.config.getConfig().enabled) {
+      return;
     }
-    
-    // Update diagnostics with results from worker thread
-    diagnosticManager.updateDiagnostics(document.uri, result.diagnostics);
-    
-    console.log(`Analysis complete: ${result.diagnostics.length} issues found in ${result.analysisTimeMs}ms (cache hit: ${result.cacheHit})`);
-    
-    // Warn if analysis took too long
-    if (result.analysisTimeMs > 100 && document.lineCount < 1000) {
-      console.warn(`Analysis took ${result.analysisTimeMs}ms for ${document.lineCount} lines (expected <100ms for files under 1000 lines)`);
+    this.cancel(document);
+    const key = document.uri.toString();
+    this.timers.set(key, setTimeout(() => {
+      this.timers.delete(key);
+      this.analyzeInBackground(document);
+    }, this.config.getConfig().debounceMs));
+  }
+
+  private cancel(document: vscode.TextDocument): void {
+    const key = document.uri.toString();
+    clearTimeout(this.timers.get(key));
+    this.timers.delete(key);
+  }
+
+  private analyzeOpenDocuments(): void {
+    vscode.workspace.textDocuments.forEach(document => this.analyzeInBackground(document));
+  }
+
+  private analyzeInBackground(document: vscode.TextDocument): void {
+    if (!this.canAnalyze(document) || !this.config.getConfig().enabled) {
+      return;
     }
-  } catch (error) {
-    console.error('Error during document analysis:', error);
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    
-    // Show user-friendly error message
-    vscode.window.showErrorMessage(
-      `CodeGuard: Analysis failed - ${errorMessage}`,
-      'View Output',
-      'Retry',
-      'Disable'
-    ).then(action => {
-      if (action === 'View Output') {
-        vscode.commands.executeCommand('workbench.action.output.toggleOutput');
-      } else if (action === 'Retry') {
-        analyzeDocument(document).catch(err => {
-          console.error('Retry failed:', err);
-        });
-      } else if (action === 'Disable') {
-        vscode.workspace.getConfiguration('codeguard').update('enabled', false, true);
+    this.analyze(document).catch(error => {
+      log().error(`Could not analyse ${document.uri.toString()}:`, error);
+      // Say so once; repeating it on every keystroke would only get in the way.
+      if (!this.failureShown) {
+        this.failureShown = true;
+        this.showFailure(error);
       }
     });
   }
-}
 
-/**
- * Register command palette commands
- * 
- * @param context - Extension context
- */
-function registerCommands(context: vscode.ExtensionContext): void {
-  // Command: Analyze current file
-  const analyzeCommand = vscode.commands.registerCommand('codeguard.analyzeFile', async () => {
-    const editor = vscode.window.activeTextEditor;
-    if (!editor) {
+  /** Analyse a document and show the result, unless it changed or closed in the meantime. */
+  private async analyze(document: vscode.TextDocument): Promise<void> {
+    const config = this.config.getConfig();
+    const version = document.version;
+    const worker = this.worker;
+    let result;
+    try {
+      result = await worker.analyze({
+        fileUri: document.uri.toString(),
+        content: document.getText(),
+        languageId: LANGUAGES[document.languageId],
+        version,
+        analyzers: (Object.keys(ANALYZER_NAMES) as Array<keyof typeof ANALYZER_NAMES>)
+          .filter(key => config.analyzers[key].enabled)
+          .map(key => ANALYZER_NAMES[key])
+      });
+    } catch (error) {
+      if (worker !== this.worker) {
+        return; // Replaced after a settings change, which analyses everything again.
+      }
+      throw error;
+    }
+    if (document.isClosed || document.version !== version || config !== this.config.getConfig()) {
+      return;
+    }
+
+    const { folder, rules } = this.ignoreRulesFor(document);
+    const overrides = severityOverrides(config);
+    const shown = result.diagnostics.filter(diagnostic => {
+      diagnostic.severity = overrides.get(String(diagnostic.code)) ?? diagnostic.severity;
+      return !folder || !isIgnored(diagnostic, relativePath(folder, document.uri.fsPath), rules);
+    });
+    this.diagnostics.updateDiagnostics(document.uri, shown);
+    log().debug(`${document.uri.toString()}: ${shown.length} issues in ${result.analysisTimeMs}ms`);
+  }
+
+  private ignoreRulesFor(document: vscode.TextDocument): { folder?: string; rules: IgnoreRule[] } {
+    const folder = vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath;
+    if (!folder) {
+      return { rules: [] };
+    }
+    try {
+      return { folder, rules: loadIgnoreRules(folder) };
+    } catch (error) {
+      log().warn(`${IGNORE_FILE} is not valid JSON, so its rules are not applied:`, error);
+      return { folder, rules: [] };
+    }
+  }
+
+  // --- Settings ---------------------------------------------------------------
+
+  private createWorker(config: CodeGuardConfig): WorkerThreadManager {
+    return new WorkerThreadManager({
+      timeoutMs: config.maxAnalysisTimeMs,
+      storagePath: this.context.globalStorageUri
+        ? vscode.Uri.joinPath(this.context.globalStorageUri, 'cache').fsPath
+        : undefined,
+      cache: config.cache
+    });
+  }
+
+  private applyPrivacy(config: CodeGuardConfig): void {
+    PrivacyMonitor.getInstance().updateSettings(
+      config.privacy.disableNetworkFeatures,
+      config.privacy.disableTelemetry
+    );
+  }
+
+  private onConfigChanged(config: CodeGuardConfig): void {
+    this.applyPrivacy(config);
+    this.codeActions.setAIEnabled(config.ai.enabled);
+
+    // The time limit and cache sizes are fixed when a worker starts.
+    const previous = this.worker;
+    this.worker = this.createWorker(config);
+    void previous.shutdown();
+
+    if (config.enabled) {
+      this.analyzeOpenDocuments();
+    } else {
+      this.timers.forEach(timer => clearTimeout(timer));
+      this.timers.clear();
+      this.diagnostics.clearAll();
+    }
+  }
+
+  // --- Commands ---------------------------------------------------------------
+
+  private registerCommands(): vscode.Disposable[] {
+    const { registerCommand } = vscode.commands;
+    return [
+      registerCommand('codeguard.analyzeFile', () => this.analyzeActiveFile()),
+      registerCommand('codeguard.fixWithAI', (document: vscode.TextDocument, diagnostic: vscode.Diagnostic) =>
+        fixWithAI(document, diagnostic, this.config.getConfig())),
+      registerCommand('codeguard.explainIssue', (diagnostic: vscode.Diagnostic) =>
+        CodeActionProvider.executeExplainAction(diagnostic, this.context)),
+      registerCommand('codeguard.ignoreIssue', async (document: vscode.TextDocument, diagnostic: vscode.Diagnostic) => {
+        await CodeActionProvider.executeIgnoreAction(document, diagnostic);
+        this.analyzeInBackground(document);
+      }),
+      registerCommand('codeguard.clearDiagnostics', () => {
+        this.diagnostics.clearAll();
+        vscode.window.showInformationMessage('CodeGuard: All diagnostics cleared');
+      }),
+      registerCommand('codeguard.toggleEnabled', async () => {
+        const enabled = !this.config.getConfig().enabled;
+        await vscode.workspace.getConfiguration('codeguard')
+          .update('enabled', enabled, vscode.ConfigurationTarget.Global);
+        if (this.config.getConfig().enabled === enabled) {
+          vscode.window.showInformationMessage(`CodeGuard: Analysis ${enabled ? 'enabled' : 'disabled'}`);
+        } else {
+          vscode.window.showWarningMessage(
+            'CodeGuard: This workspace sets "enabled" itself, in its settings or .codeguardrc.json, which takes priority.'
+          );
+        }
+      })
+    ];
+  }
+
+  private async analyzeActiveFile(): Promise<void> {
+    const document = vscode.window.activeTextEditor?.document;
+    if (!document) {
       vscode.window.showInformationMessage('CodeGuard: No active editor found. Please open a file to analyze.');
       return;
     }
-
-    if (!isSupportedLanguage(editor.document.languageId)) {
+    if (!this.canAnalyze(document)) {
       vscode.window.showInformationMessage(
-        `CodeGuard: Language "${editor.document.languageId}" is not supported. Supported languages: JavaScript, TypeScript, Python, Java.`,
-        'View Documentation'
-      ).then(action => {
-        if (action === 'View Documentation') {
-          vscode.env.openExternal(vscode.Uri.parse('https://github.com/codeguard/docs'));
-        }
-      });
+        `CodeGuard: Language "${document.languageId}" is not supported. Supported languages: JavaScript, TypeScript, Python, Java.`
+      );
       return;
     }
 
-    // Show progress notification
-    await vscode.window.withProgress({
-      location: vscode.ProgressLocation.Notification,
-      title: 'CodeGuard',
-      cancellable: false
-    }, async (progress) => {
-      progress.report({ message: 'Analyzing file...' });
-      await analyzeDocument(editor.document);
-      progress.report({ message: 'Analysis complete!' });
-      
-      // Small delay to show completion message
-      await new Promise(resolve => setTimeout(resolve, 500));
+    try {
+      await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Window, title: 'CodeGuard: Analyzing...' },
+        () => this.analyze(document)
+      );
+    } catch (error) {
+      log().error('Analysis failed:', error as Error);
+      this.showFailure(error);
+      return;
+    }
+
+    const found = this.diagnostics.getDiagnostics(document.uri);
+    if (found.length === 0) {
+      vscode.window.showInformationMessage('CodeGuard: No issues found.');
+      return;
+    }
+    const count = (severity: vscode.DiagnosticSeverity, noun: string): string => {
+      const total = found.filter(diagnostic => diagnostic.severity === severity).length;
+      return `${total} ${noun}${total === 1 ? '' : 's'}`;
+    };
+    const action = await vscode.window.showInformationMessage(
+      `CodeGuard: Found ${found.length} issue${found.length === 1 ? '' : 's'} ` +
+      `(${count(vscode.DiagnosticSeverity.Error, 'error')}, ${count(vscode.DiagnosticSeverity.Warning, 'warning')})`,
+      'View Problems'
+    );
+    if (action === 'View Problems') {
+      vscode.commands.executeCommand('workbench.actions.view.problems');
+    }
+  }
+
+  private showFailure(error: unknown): void {
+    vscode.window.showErrorMessage(`CodeGuard: Analysis failed - ${messageOf(error)}`, 'View Output').then(action => {
+      if (action === 'View Output') {
+        log().show();
+      }
     });
-
-    // Get diagnostic count for feedback
-    if (diagnosticManager) {
-      const diagnostics = diagnosticManager.getDiagnostics(editor.document.uri);
-      const errorCount = diagnostics.filter(d => d.severity === vscode.DiagnosticSeverity.Error).length;
-      const warningCount = diagnostics.filter(d => d.severity === vscode.DiagnosticSeverity.Warning).length;
-      
-      if (diagnostics.length === 0) {
-        vscode.window.showInformationMessage('✓ CodeGuard: No issues found! Your code looks great.');
-      } else {
-        vscode.window.showInformationMessage(
-          `CodeGuard: Found ${diagnostics.length} issue${diagnostics.length !== 1 ? 's' : ''} (${errorCount} error${errorCount !== 1 ? 's' : ''}, ${warningCount} warning${warningCount !== 1 ? 's' : ''})`,
-          'View Problems'
-        ).then(action => {
-          if (action === 'View Problems') {
-            vscode.commands.executeCommand('workbench.actions.view.problems');
-          }
-        });
-      }
-    }
-  });
-  context.subscriptions.push(analyzeCommand);
-
-  // Command: Fix with AI
-  const fixCommand = vscode.commands.registerCommand(
-    'codeguard.fixWithAI',
-    async (_document: vscode.TextDocument, _diagnostic: vscode.Diagnostic) => {
-      // TODO: Implement AI fix in future task (Task 16)
-      vscode.window.showInformationMessage(
-        'CodeGuard: AI fix feature will be implemented in Task 16. For now, this is a placeholder.',
-        'Learn More'
-      ).then(action => {
-        if (action === 'Learn More') {
-          vscode.env.openExternal(vscode.Uri.parse('https://github.com/codeguard/docs/ai-features'));
-        }
-      });
-    }
-  );
-  context.subscriptions.push(fixCommand);
-
-  // Command: Explain issue
-  const explainCommand = vscode.commands.registerCommand(
-    'codeguard.explainIssue',
-    async (diagnostic: vscode.Diagnostic) => {
-      await CodeActionProvider.executeExplainAction(diagnostic, context);
-    }
-  );
-  context.subscriptions.push(explainCommand);
-
-  // Command: Ignore issue
-  const ignoreCommand = vscode.commands.registerCommand(
-    'codeguard.ignoreIssue',
-    async (document: vscode.TextDocument, diagnostic: vscode.Diagnostic) => {
-      await CodeActionProvider.executeIgnoreAction(document, diagnostic);
-    }
-  );
-  context.subscriptions.push(ignoreCommand);
-
-  // Command: Clear all diagnostics
-  const clearCommand = vscode.commands.registerCommand('codeguard.clearDiagnostics', () => {
-    if (diagnosticManager) {
-      diagnosticManager.clearAll();
-      vscode.window.showInformationMessage('✓ CodeGuard: All diagnostics cleared');
-    }
-  });
-  context.subscriptions.push(clearCommand);
-
-  // Command: Toggle enabled/disabled
-  const toggleCommand = vscode.commands.registerCommand('codeguard.toggleEnabled', async () => {
-    if (!configManager) {
-      return;
-    }
-
-    const config = configManager.getConfig();
-    const newEnabled = !config.enabled;
-    
-    // Update configuration
-    await vscode.workspace.getConfiguration('codeguard').update('enabled', newEnabled, true);
-    
-    // Show feedback
-    if (newEnabled) {
-      vscode.window.showInformationMessage('✓ CodeGuard: Analysis enabled');
-    } else {
-      vscode.window.showInformationMessage('CodeGuard: Analysis disabled');
-      // Clear all diagnostics when disabled
-      if (diagnosticManager) {
-        diagnosticManager.clearAll();
-      }
-    }
-  });
-  context.subscriptions.push(toggleCommand);
-}
-
-/**
- * Extension deactivation function
- * Called when the extension is deactivated or VSCode is closing
- * 
- * Ensures proper cleanup and cache persistence
- */
-export async function deactivate(): Promise<void> {
-  const deactivationStart = Date.now();
-  console.log('CodeGuard extension is deactivating...');
-
-  try {
-    // Dispose document change listeners
-    disposeDocumentChangeListeners();
-
-    // Stop resource monitoring
-    if (resourceMonitor) {
-      resourceMonitor.stopMonitoring();
-      resourceMonitor = undefined;
-    }
-
-    // Shutdown worker thread
-    if (workerManager) {
-      await workerManager.shutdown();
-      workerManager = undefined;
-    }
-
-    // Dispose diagnostic manager
-    if (diagnosticManager) {
-      diagnosticManager.dispose();
-      diagnosticManager = undefined;
-    }
-
-    // Clear configuration manager
-    configManager = undefined;
-
-    const deactivationTime = Date.now() - deactivationStart;
-    console.log(`CodeGuard extension deactivated successfully in ${deactivationTime}ms`);
-    
-    // Warn if deactivation took longer than expected
-    if (deactivationTime > 1000) {
-      console.warn(`Extension deactivation took ${deactivationTime}ms (expected <1000ms)`);
-    }
-  } catch (error) {
-    console.error('Error during CodeGuard deactivation:', error);
   }
 }
 
-// Export managers for testing
-export function getConfigManager(): ConfigurationManager | undefined {
-  return configManager;
-}
-
-export function getDiagnosticManager(): DiagnosticManager | undefined {
-  return diagnosticManager;
-}
-
-export function getWorkerManager(): WorkerThreadManager | undefined {
-  return workerManager;
-}
-
-export function getResourceMonitor(): ResourceMonitor | undefined {
-  return resourceMonitor;
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

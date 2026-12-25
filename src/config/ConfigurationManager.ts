@@ -13,7 +13,15 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
-import { CodeGuardConfig } from '../types';
+import { AnalyzerConfig, CodeGuardConfig } from '../types';
+
+function definedOnly(values: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined));
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 /**
  * Default configuration values
@@ -137,60 +145,36 @@ export class ConfigurationManager {
       const analyzerSeverity = inspect<Record<string, vscode.DiagnosticSeverity>>(`analyzers.${analyzerName}.severity`);
       
       if (analyzerEnabled !== undefined || analyzerSeverity !== undefined) {
+        // Only what is set at this level, so that it does not reset values from lower levels.
         analyzers[analyzerName] = {
-          enabled: analyzerEnabled ?? true,
+          ...(analyzerEnabled !== undefined && { enabled: analyzerEnabled }),
           severity: analyzerSeverity ?? {},
-        };
+        } as AnalyzerConfig;
       }
     }
     if (Object.keys(analyzers).length > 0) {
       config.analyzers = analyzers as CodeGuardConfig['analyzers'];
     }
 
-    // Load AI settings
-    const aiEnabled = inspect<boolean>('ai.enabled');
-    const aiProvider = inspect<'openai' | 'claude' | 'ollama' | 'none'>('ai.provider');
-    const aiApiKey = inspect<string>('ai.apiKey');
-    const aiModel = inspect<string>('ai.model');
-    const aiMaxTokens = inspect<number>('ai.maxTokens');
+    config.ai = definedOnly({
+      enabled: inspect<boolean>('ai.enabled'),
+      provider: inspect<CodeGuardConfig['ai']['provider']>('ai.provider'),
+      apiKey: inspect<string>('ai.apiKey'),
+      model: inspect<string>('ai.model'),
+      maxTokens: inspect<number>('ai.maxTokens'),
+    }) as CodeGuardConfig['ai'];
 
-    if (aiEnabled !== undefined || aiProvider !== undefined || aiApiKey !== undefined || 
-        aiModel !== undefined || aiMaxTokens !== undefined) {
-      config.ai = {
-        enabled: aiEnabled ?? false,
-        provider: aiProvider ?? 'none',
-        apiKey: aiApiKey,
-        model: aiModel,
-        maxTokens: aiMaxTokens ?? 1000,
-      };
-    }
+    config.cache = definedOnly({
+      enabled: inspect<boolean>('cache.enabled'),
+      maxMemoryMB: inspect<number>('cache.maxMemoryMB'),
+      maxDiskMB: inspect<number>('cache.maxDiskMB'),
+      ttlSeconds: inspect<number>('cache.ttlSeconds'),
+    }) as CodeGuardConfig['cache'];
 
-    // Load cache settings
-    const cacheEnabled = inspect<boolean>('cache.enabled');
-    const cacheMaxMemoryMB = inspect<number>('cache.maxMemoryMB');
-    const cacheMaxDiskMB = inspect<number>('cache.maxDiskMB');
-    const cacheTtlSeconds = inspect<number>('cache.ttlSeconds');
-
-    if (cacheEnabled !== undefined || cacheMaxMemoryMB !== undefined || 
-        cacheMaxDiskMB !== undefined || cacheTtlSeconds !== undefined) {
-      config.cache = {
-        enabled: cacheEnabled ?? true,
-        maxMemoryMB: cacheMaxMemoryMB ?? 50,
-        maxDiskMB: cacheMaxDiskMB ?? 500,
-        ttlSeconds: cacheTtlSeconds ?? 3600,
-      };
-    }
-
-    // Load privacy settings
-    const privacyDisableNetwork = inspect<boolean>('privacy.disableNetworkFeatures');
-    const privacyDisableTelemetry = inspect<boolean>('privacy.disableTelemetry');
-
-    if (privacyDisableNetwork !== undefined || privacyDisableTelemetry !== undefined) {
-      config.privacy = {
-        disableNetworkFeatures: privacyDisableNetwork ?? false,
-        disableTelemetry: privacyDisableTelemetry ?? true,
-      };
-    }
+    config.privacy = definedOnly({
+      disableNetworkFeatures: inspect<boolean>('privacy.disableNetworkFeatures'),
+      disableTelemetry: inspect<boolean>('privacy.disableTelemetry'),
+    }) as CodeGuardConfig['privacy'];
 
     return config;
   }
@@ -232,14 +216,30 @@ export class ConfigurationManager {
   /**
    * Validate configuration file structure
    */
-  private validateConfigFile(config: any): Partial<CodeGuardConfig> | null {
-    if (!config || typeof config !== 'object') {
+  private validateConfigFile(config: unknown): Partial<CodeGuardConfig> | null {
+    if (!isObject(config)) {
       return null;
     }
+    // Keep values whose type matches the default; anything else would break analysis later.
+    return this.pickValid(config, DEFAULT_CONFIG as unknown as Record<string, unknown>) as Partial<CodeGuardConfig>;
+  }
 
-    // Return the config as-is; deep validation would happen during merge
-    // This allows partial configurations in the file
-    return config as Partial<CodeGuardConfig>;
+  private pickValid(values: Record<string, unknown>, defaults: Record<string, unknown>): Record<string, unknown> {
+    const valid: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(values)) {
+      if (key === 'severity' && isObject(value)) {
+        valid[key] = value;
+      } else if ((key === 'model' || key === 'apiKey') && 'provider' in defaults) {
+        valid[key] = String(value);
+      } else if (isObject(defaults[key])) {
+        if (isObject(value)) {
+          valid[key] = this.pickValid(value, defaults[key]);
+        }
+      } else if (key in defaults && typeof value === typeof defaults[key]) {
+        valid[key] = value;
+      }
+    }
+    return valid;
   }
 
   /**
@@ -292,6 +292,9 @@ export class ConfigurationManager {
       result.privacy = {
         ...base.privacy,
         ...override.privacy,
+        // A project must not be able to undo the user's choice to stay offline.
+        disableNetworkFeatures: base.privacy.disableNetworkFeatures ||
+          (override.privacy.disableNetworkFeatures ?? false),
       };
     }
 

@@ -14,10 +14,8 @@ import { ConfigurationManager } from './ConfigurationManager';
 import * as vscode from 'vscode';
 
 // Mock file system
-vi.mock('fs', () => ({
-  existsSync: vi.fn(),
-  readFileSync: vi.fn(),
-}));
+const fs = vi.hoisted(() => ({ existsSync: vi.fn(), readFileSync: vi.fn() }));
+vi.mock('fs', () => ({ ...fs, default: fs }));
 
 // Mock VSCode API
 vi.mock('vscode', () => {
@@ -159,11 +157,9 @@ describe('ConfigurationManager - Default Configuration', () => {
 });
 
 describe('ConfigurationManager - Configuration File Parsing', () => {
-  let fs: any;
 
   beforeEach(() => {
     vi.clearAllMocks();
-    fs = require('fs');
   });
 
   afterEach(() => {
@@ -324,11 +320,9 @@ describe('ConfigurationManager - Configuration File Parsing', () => {
 });
 
 describe('ConfigurationManager - Configuration Merging Priority', () => {
-  let fs: any;
 
   beforeEach(() => {
     vi.clearAllMocks();
-    fs = require('fs');
   });
 
   it('should prioritize .codeguardrc.json over VSCode settings', () => {
@@ -375,6 +369,18 @@ describe('ConfigurationManager - Configuration Merging Priority', () => {
     // File config should override VSCode settings
     expect(config.enabled).toBe(false);
     expect(config.debounceMs).toBe(1000);
+  });
+
+  it('keeps user values that the workspace does not set, and never re-enables the network', () => {
+    const user: Record<string, unknown> = { 'ai.enabled': true, 'ai.provider': 'openai', 'cache.enabled': false, 'privacy.disableNetworkFeatures': true };
+    const project: Record<string, unknown> = { 'ai.model': 'm', 'cache.ttlSeconds': 5, 'privacy.disableNetworkFeatures': false };
+    vi.mocked(vscode.workspace.getConfiguration).mockReturnValue({
+      inspect: (key: string) => ({ globalValue: user[key], workspaceValue: project[key] })
+    } as any);
+    const config = new ConfigurationManager().getConfig();
+    expect(config.ai).toEqual({ enabled: true, provider: 'openai', model: 'm', maxTokens: 1000 });
+    expect(config.cache).toEqual({ enabled: false, maxMemoryMB: 50, maxDiskMB: 500, ttlSeconds: 5 });
+    expect(config.privacy.disableNetworkFeatures).toBe(true);
   });
 
   it('should prioritize workspace settings over user settings', () => {
@@ -555,7 +561,10 @@ describe('ConfigurationManager - Configuration Merging Priority', () => {
 
 describe('ConfigurationManager - Configuration Watching', () => {
   beforeEach(() => {
+    fs.existsSync.mockReturnValue(false);
+    (vscode.workspace as any).workspaceFolders = undefined;
     vi.clearAllMocks();
+    vi.mocked(vscode.workspace.getConfiguration).mockReturnValue({ inspect: () => undefined } as any);
   });
 
   it('should reload configuration when notified', () => {

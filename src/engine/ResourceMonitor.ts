@@ -7,7 +7,6 @@
  * Requirements: 13.4, 16.3
  */
 
-import * as vscode from 'vscode';
 
 /**
  * Resource usage statistics
@@ -175,6 +174,7 @@ export class ResourceMonitor {
     this.checkInterval = setInterval(() => {
       this.checkResourceLimits();
     }, this.limits.checkIntervalMs);
+    this.checkInterval.unref?.();
   }
 
   /**
@@ -224,10 +224,8 @@ export class ResourceMonitor {
     // Show warning to user (only once per session)
     if (!this.warningShown) {
       this.warningShown = true;
-      vscode.window.showWarningMessage(
-        `CodeGuard: High memory usage detected (${this.getMemoryUsage().memoryUsageMB.toFixed(0)}MB). ` +
-        'Caching has been disabled to reduce memory consumption. Performance may be affected.',
-        'OK'
+      console.warn(
+        `CodeGuard: the analysis worker is using ${this.getMemoryUsage().memoryUsageMB.toFixed(0)}MB, so caching is off for now.`
       );
     }
 

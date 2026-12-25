@@ -69,7 +69,7 @@ describe('CodeActionProvider - Unit Tests', () => {
       );
 
       expect(fixAction).toBeDefined();
-      expect(fixAction?.title).toBe('✨ Fix with AI');
+      expect(fixAction?.title).toBe('✨ Fix with AI (Intelligent)');
       expect(fixAction?.kind).toBe(vscode.CodeActionKind.QuickFix);
       expect(fixAction?.isPreferred).toBe(true);
       expect(fixAction?.command?.command).toBe('codeguard.fixWithAI');
@@ -190,7 +190,7 @@ describe('CodeActionProvider - Unit Tests', () => {
       );
 
       expect(ignoreAction).toBeDefined();
-      expect(ignoreAction?.title).toBe('🚫 Ignore this issue');
+      expect(ignoreAction?.title).toBe('🚫 Ignore this issue (Add to .codeguardignore)');
       expect(ignoreAction?.kind).toBe(vscode.CodeActionKind.QuickFix);
       expect(ignoreAction?.command?.command).toBe('codeguard.ignoreIssue');
       expect(ignoreAction?.diagnostics).toContain(diagnostic);
@@ -270,7 +270,7 @@ describe('CodeActionProvider - Unit Tests', () => {
       );
 
       expect(explainAction).toBeDefined();
-      expect(explainAction?.title).toBe('📖 Explain this issue');
+      expect(explainAction?.title).toBe('📖 Explain this issue (View documentation)');
       expect(explainAction?.kind).toBe(vscode.CodeActionKind.QuickFix);
       expect(explainAction?.command?.command).toBe('codeguard.explainIssue');
       expect(explainAction?.diagnostics).toContain(diagnostic);
@@ -523,7 +523,7 @@ describe('CodeActionProvider - Unit Tests', () => {
         vscode.DiagnosticSeverity.Error
       );
       diagnostic.source = 'codeguard';
-      diagnostic.code = 'xss';
+      diagnostic.code = 'xss-vulnerability';
 
       const explanation = (CodeActionProvider as any).generateExplanation(diagnostic);
 
@@ -592,7 +592,7 @@ describe('CodeActionProvider - Unit Tests', () => {
       const explanation = (CodeActionProvider as any).generateExplanation(diagnostic);
 
       expect(explanation.title).toBe('Unknown issue');
-      expect(explanation.description).toContain('CodeGuard analysis');
+      expect(explanation.description).toContain('unknown-code');
     });
 
     it('should generate valid HTML for webview', () => {
@@ -622,19 +622,18 @@ describe('CodeActionProvider - Unit Tests', () => {
     it('should escape HTML in code examples', () => {
       const diagnostic = new vscode.Diagnostic(
         new vscode.Range(0, 0, 0, 10),
-        'Test',
+        '<img src=x onerror=alert(1)>',
         vscode.DiagnosticSeverity.Error
       );
       diagnostic.source = 'codeguard';
-      diagnostic.code = 'xss';
+      diagnostic.code = 'unknown-code';
 
       const explanation = (CodeActionProvider as any).generateExplanation(diagnostic);
       const html = (CodeActionProvider as any).getWebviewContent(diagnostic, explanation);
 
-      // Should escape < and > in code examples
-      expect(html).not.toContain('element.innerHTML = userInput;');
-      expect(html).toContain('&lt;');
-      expect(html).toContain('&gt;');
+      expect(html).toContain('&lt;img src=x');
+      expect(html).not.toContain('<img');
+      expect(html).toContain("default-src 'none'");
     });
   });
 

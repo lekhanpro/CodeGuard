@@ -9,6 +9,9 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { WorkerThreadManager } from './WorkerThreadManager';
 import { AnalysisRequest } from '../types';
 
@@ -187,9 +190,6 @@ describe('WorkerThreadManager', () => {
       
       expect(stats).toBeDefined();
       expect(typeof stats.size).toBe('number');
-      expect(stats.incremental).toBeDefined();
-      expect(typeof stats.incremental.syntaxTrees).toBe('number');
-      expect(typeof stats.incremental.dependencies).toBe('number');
     });
   });
 
@@ -218,11 +218,9 @@ describe('WorkerThreadManager', () => {
       };
 
       // Start analysis but shutdown immediately
-      const analysisPromise = manager.analyze(request);
+      const rejected = expect(manager.analyze(request)).rejects.toThrow();
       await manager.shutdown();
-
-      // Analysis should be rejected
-      await expect(analysisPromise).rejects.toThrow();
+      await rejected;
     });
   });
 
@@ -238,9 +236,47 @@ describe('WorkerThreadManager', () => {
         version: null
       };
 
-      // Should not throw, but may return error in result
-      const result = await manager.analyze(request);
-      expect(result).toBeDefined();
+      await expect(manager.analyze(request)).rejects.toThrow();
+
+      // The worker survives a bad request.
+      const result = await manager.analyze({ fileUri: 'a.js', content: 'eval(x);', languageId: 'javascript', version: 1 });
+      expect(result.diagnostics).toHaveLength(1);
+    });
+  });
+
+  describe('Recovery', () => {
+    const request: AnalysisRequest = { fileUri: 'a.js', content: 'eval(x);', languageId: 'javascript', version: 1 };
+    const workerFile = (code: string): string => {
+      const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'codeguard-worker-')), 'worker.js');
+      fs.writeFileSync(file, code);
+      return file;
+    };
+
+    it('gives up after three crashes in a row instead of restarting forever', async () => {
+      const crashing = new WorkerThreadManager(1000, workerFile('throw new Error("broken");'));
+      for (let i = 0; i < 3; i++) {
+        await expect(crashing.analyze(request)).rejects.toThrow('broken');
+      }
+      await expect(crashing.analyze(request)).rejects.toThrow('keeps failing');
+    });
+
+    it('replaces a worker that stops responding', async () => {
+      const stuck = new WorkerThreadManager(-4800, workerFile('require("worker_threads").parentPort.on("message", () => {});'));
+      await expect(stuck.analyze(request)).rejects.toThrow('did not respond');
+      expect(stuck.isInitialized()).toBe(false);
+    });
+
+    it('keeps results on disk between sessions', async () => {
+      const storagePath = fs.mkdtempSync(path.join(os.tmpdir(), 'codeguard-cache-'));
+      const first = new WorkerThreadManager({ timeoutMs: 5000, storagePath });
+      expect((await first.analyze(request)).cacheHit).toBe(false);
+      await first.shutdown();
+      const second = new WorkerThreadManager({ timeoutMs: 5000, storagePath });
+      expect((await second.analyze(request)).cacheHit).toBe(true);
+      // A different choice of analysers must not reuse that result.
+      expect((await second.analyze({ ...request, analyzers: ['secrets'] })).diagnostics).toHaveLength(0);
+      await second.shutdown();
+      fs.rmSync(storagePath, { recursive: true });
     });
   });
 

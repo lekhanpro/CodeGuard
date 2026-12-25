@@ -4,7 +4,7 @@
  * This file contains all shared interfaces and types used throughout the extension.
  */
 
-import * as vscode from 'vscode';
+import { Diagnostic, DiagnosticSeverity } from './diagnostics';
 
 /**
  * Analysis request containing file information
@@ -14,21 +14,15 @@ export interface AnalysisRequest {
   content: string;
   languageId: string;
   version: number;
-}
-
-/**
- * Incremental analysis request with change information
- */
-export interface IncrementalAnalysisRequest extends AnalysisRequest {
-  changes: vscode.TextDocumentContentChangeEvent[];
-  previousVersion: number;
+  /** Names of the analysers to run. All of them when omitted. */
+  analyzers?: string[];
 }
 
 /**
  * Analysis result containing diagnostics and metadata
  */
 export interface AnalysisResult {
-  diagnostics: vscode.Diagnostic[];
+  diagnostics: Diagnostic[];
   analysisTimeMs: number;
   cacheHit: boolean;
   analyzersRun: string[];
@@ -45,18 +39,11 @@ export interface AnalysisContext {
 }
 
 /**
- * Context for incremental analysis
- */
-export interface IncrementalAnalysisContext extends AnalysisContext {
-  affectedRanges: vscode.Range[];
-}
-
-/**
  * Configuration for individual analyzers
  */
 export interface AnalyzerConfig {
   enabled: boolean;
-  severity: Record<string, vscode.DiagnosticSeverity>;
+  severity: Record<string, DiagnosticSeverity>;
   customRules?: Record<string, unknown>;
 }
 
@@ -67,9 +54,7 @@ export interface Analyzer {
   readonly name: string;
   readonly supportedLanguages: string[];
   
-  analyze(context: AnalysisContext): Promise<vscode.Diagnostic[]>;
-  supportsIncremental(): boolean;
-  analyzeIncremental?(context: IncrementalAnalysisContext): Promise<vscode.Diagnostic[]>;
+  analyze(context: AnalysisContext): Promise<Diagnostic[]>;
 }
 
 /**
@@ -131,37 +116,6 @@ export interface CacheEntry {
 }
 
 /**
- * AI fix request
- */
-export interface FixRequest {
-  diagnostic: vscode.Diagnostic;
-  codeSnippet: string;
-  contextBefore: string;
-  contextAfter: string;
-  languageId: string;
-}
-
-/**
- * AI fix suggestion
- */
-export interface FixSuggestion {
-  originalCode: string;
-  fixedCode: string;
-  explanation: string;
-  confidence: number;
-  alternativeFixes?: AlternativeFix[];
-}
-
-/**
- * Alternative fix option
- */
-export interface AlternativeFix {
-  code: string;
-  explanation: string;
-  confidence: number;
-}
-
-/**
  * Ignore rule for .codeguardignore
  */
 export interface IgnoreRule {
@@ -169,7 +123,7 @@ export interface IgnoreRule {
   filePattern?: string;
   lineNumber?: number;
   reason?: string;
-  createdAt: number;
+  createdAt?: number;
 }
 
 /**

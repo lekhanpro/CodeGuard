@@ -1213,11 +1213,11 @@ describe('Property-Based Tests - CacheManager', () => {
           async (entryCount, contents) => {
             const count = Math.min(entryCount, contents.length);
             
-            // Create cache with very short TTL (1 second)
+            // Create cache with very short TTL (50ms)
             const cache1 = new TwoLevelCache({
               maxMemorySize: 10 * 1024 * 1024,
               maxDiskSize: 50 * 1024 * 1024,
-              ttl: 1, // 1 second TTL
+              ttl: 0.05,
               storagePath: testCachePath
             });
 
@@ -1236,14 +1236,13 @@ describe('Property-Based Tests - CacheManager', () => {
             // Persist cache
             await cache1.persist();
 
-            // Wait for entries to expire (2 seconds to be safe)
-            await new Promise(resolve => setTimeout(resolve, 2000));
+            await new Promise(resolve => setTimeout(resolve, 100));
 
             // Create new cache and restore
             const cache2 = new TwoLevelCache({
               maxMemorySize: 10 * 1024 * 1024,
               maxDiskSize: 50 * 1024 * 1024,
-              ttl: 1,
+              ttl: 0.05,
               storagePath: testCachePath
             });
 

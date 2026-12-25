@@ -74,6 +74,7 @@ describe('CodeActionProvider - Ignore Action Persistence', () => {
             lineNumber: fc.integer({ min: 1, max: 1000 })
           }),
           async (diagnosticProps) => {
+            fs.rmSync(path.join(tempDir, '.codeguardignore'), { force: true });
             // Create test file
             const testFilePath = path.join(tempDir, diagnosticProps.fileName);
             fs.writeFileSync(testFilePath, 'const x = 1;\n'.repeat(diagnosticProps.lineNumber + 10));
@@ -159,6 +160,7 @@ describe('CodeActionProvider - Ignore Action Persistence', () => {
             lineNumber: fc.integer({ min: 1, max: 100 })
           }),
           async (diagnosticProps) => {
+            fs.rmSync(path.join(tempDir, '.codeguardignore'), { force: true });
             // Create test file
             const testFilePath = path.join(tempDir, diagnosticProps.fileName);
             fs.writeFileSync(testFilePath, 'const x = 1;\n'.repeat(diagnosticProps.lineNumber + 10));
@@ -238,6 +240,7 @@ describe('CodeActionProvider - Ignore Action Persistence', () => {
             { minLength: 2, maxLength: 5 }
           ),
           async (diagnosticSpecs) => {
+            fs.rmSync(path.join(tempDir, '.codeguardignore'), { force: true });
             // Ensure unique line numbers
             const uniqueSpecs = diagnosticSpecs.filter(
               (spec, index, self) =>
@@ -327,6 +330,7 @@ describe('CodeActionProvider - Ignore Action Persistence', () => {
             lineNumber: fc.integer({ min: 1, max: 50 })
           }),
           async (diagnosticProps) => {
+            fs.rmSync(path.join(tempDir, '.codeguardignore'), { force: true });
             // Create subdirectories
             let currentDir = tempDir;
             for (const subdir of diagnosticProps.subdirs) {
@@ -417,6 +421,7 @@ describe('CodeActionProvider - Ignore Action Persistence', () => {
             })
           }),
           async ({ existingRules, newRule }) => {
+            fs.rmSync(path.join(tempDir, '.codeguardignore'), { force: true });
             // Create existing .codeguardignore file
             const ignoreFilePath = path.join(tempDir, '.codeguardignore');
             const existingIgnoreFile: IgnoreFile = {
